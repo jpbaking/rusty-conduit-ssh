@@ -1,87 +1,54 @@
-# phase-0001 — Release profile and malloc arena cap
+# phase-0001 — Pin the engine by rev with the cli-support and test-support features
 
 - Status: done
 - Owner: executor
 - Depends on: none
-- Goal: Add an optimized `[profile.release]` and cap glibc malloc arenas at 2 on Linux when `MALLOC_ARENA_MAX` is unset, and say so in the sizing guide.
-- Done when: `cargo test --locked` passes, `Cargo.toml` has the exact release profile from sub-task 1, `src/main.rs` matches sub-task 2, and the sizing guide sentence from sub-task 3 is in place.
-- Pattern to follow: the `MALLOC_ARENA_MAX` comment in `Dockerfile` (around line 36) (the comment explaining why `MALLOC_ARENA_MAX=2` is set; reuse its reasoning in the code comment)
+- Goal: Build against the untagged engine `main` (`05485a4…`) with the `cli-support` feature for the binary and `test-support` for tests, with no other code change.
+- Done when: every command in `## Verify` exits 0.
+- Pattern to follow: `../rusty-conduit/Cargo.toml` lines 20 and the `[dev-dependencies]` engine line (rusty-conduit made exactly this change)
 
 ## Context
-Release builds currently use Cargo defaults (`lto = false`, `codegen-units = 16`, no strip), so nothing is inlined across the `rusty-conduit-engine` crate boundary. The planner chose `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`; do not pick other values.
-glibc gives every worker thread its own malloc arena; on many-core Linux that costs ~220 KB per open tunnel instead of ~26 KB. Only the Docker image sets `MALLOC_ARENA_MAX=2` today. glibc reads `MALLOC_ARENA_MAX` itself at startup, so when the variable is set the binary must leave it alone.
-`libc` is already a `[target.'cfg(unix)'.dependencies]` entry in `Cargo.toml`, and the bin target can use it. `libc::mallopt` and `libc::M_ARENA_MAX` exist only for `target_os = "linux"` + `target_env = "gnu"`; that code is not compiled on macOS, so the planner checks it in a Linux container afterwards.
+The engine is not tagged until every optimization is done (user decision), so consumers pin its commit. A trial build with only the pin changed passed clippy and all 185 tests. `default-features = false` stays. Cargo merges the features of a dependency declared in both `[dependencies]` and `[dev-dependencies]` when the source and `rev` match exactly.
 
 ## Scope
-- In: `Cargo.toml`, `src/main.rs`, `docs/PERFORMANCE-AND-SIZING.md`
-- Out: `src/lib.rs`, `Dockerfile` (keep its `ENV MALLOC_ARENA_MAX=2`), `Cargo.lock`, `.github/`, every other doc
+- In: `Cargo.toml`, `Cargo.lock`, `DOX.md` (the sentence that says how the engine is pinned)
+- Out: `src/`, `tests/`, `.github/`, every other doc
 
 ## Sub-tasks
-1. [done] Append this block at the very end of `Cargo.toml`, after a blank line, exactly: (block 1 below) — done when: `grep -c '^\[profile.release\]' Cargo.toml` prints `1` and `cargo build --locked` succeeds.
-   Block 1:
-   ```toml
-   # Thin LTO with one codegen unit inlines across the rusty-conduit-engine crate boundary;
-   # stripped symbols keep the release binary and image small.
-   [profile.release]
-   lto = "thin"
-   codegen-units = 1
-   strip = "symbols"
-   ```
-2. [done] Replace the whole of `src/main.rs` with exactly: (block 1 below) — done when: `cargo build --locked` succeeds and `grep -c 'libc::mallopt(libc::M_ARENA_MAX, 2)' src/main.rs` prints `1`.
-   Block 1:
-   ```rust
-   use std::process::ExitCode;
-
-   fn main() -> ExitCode {
-       cap_malloc_arenas();
-       rusty_conduit_ssh::main_entry()
-   }
-
-   /// glibc gives every worker thread its own malloc arena, which multiplies memory on hosts with
-   /// many CPUs (about 8x per open connection); two arenas keep it low with no measurable
-   /// throughput cost. glibc applies an explicit `MALLOC_ARENA_MAX` itself, so that one wins.
-   #[cfg(all(target_os = "linux", target_env = "gnu"))]
-   fn cap_malloc_arenas() {
-       if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
-           // SAFETY: runs first in `main`, before any other thread exists; `mallopt` takes
-           // integer arguments and touches no Rust-managed memory.
-           unsafe {
-               libc::mallopt(libc::M_ARENA_MAX, 2);
-           }
-       }
-   }
-
-   #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-   fn cap_malloc_arenas() {}
-   ```
-3. [done] In `docs/PERFORMANCE-AND-SIZING.md`, replace exactly this text: `The container image sets `MALLOC_ARENA_MAX=2`. For the prebuilt Linux binaries, set it in the environment (for example `Environment=MALLOC_ARENA_MAX=2` in a `systemd` unit) to get the low figures on any CPU count.` with exactly: `On Linux, the binary caps glibc at two arenas itself when `MALLOC_ARENA_MAX` is not set, so the prebuilt binaries and the container image (which also sets `MALLOC_ARENA_MAX=2`) get the low figures on any CPU count. Set `MALLOC_ARENA_MAX` to another value to override it.` Change nothing else in the file — done when: `grep -c 'caps glibc at two arenas itself' docs/PERFORMANCE-AND-SIZING.md` prints `1` and `grep -c 'For the prebuilt Linux binaries, set it' docs/PERFORMANCE-AND-SIZING.md` prints `0`.
+1. [done] In `Cargo.toml`, replace line 20 exactly with: `rusty-conduit-engine = { git = "https://github.com/jpbaking/rusty-conduit-engine", rev = "05485a4c0fdd5315e4e6954a199a55d34cd17bc1", default-features = false, features = ["cli-support"] }` — done when: `grep -c 'rev = "05485a4c0fdd5315e4e6954a199a55d34cd17bc1"' Cargo.toml` prints `1`.
+2. [done] In `Cargo.toml`, insert directly below the `[dev-dependencies]` header these two lines: `# Shared unit-test fixtures (test CA, echo/origin servers, TLS client, log capture).` and `rusty-conduit-engine = { git = "https://github.com/jpbaking/rusty-conduit-engine", rev = "05485a4c0fdd5315e4e6954a199a55d34cd17bc1", default-features = false, features = ["cli-support", "test-support"] }` — done when: `grep -c 'rev = "05485a4c0fdd5315e4e6954a199a55d34cd17bc1"' Cargo.toml` prints `2`.
+3. [done] Run `cargo update -p rusty-conduit-engine` once (no other `cargo update`) — done when: `cargo build --locked` succeeds and `git diff Cargo.lock | grep -c '^[-+]source = "git+https://github.com/jpbaking/rusty-conduit-engine'` prints `2`.
+4. [done] In `DOX.md`, find the one sentence stating that `rusty-conduit-engine` is pinned by tag (`grep -n 'tag' DOX.md`); change only that wording so it says the engine is pinned in `Cargo.toml` by `rev` until the engine's `v0.7.0` tag, with `default-features = false` and the `cli-support` feature (plus `test-support` for tests). Match rusty-conduit's sentence in `../rusty-conduit/DOX.md` (`grep -n 'by \`rev\` until' ../rusty-conduit/DOX.md`) — done when: `grep -c 'by `rev` until the engine' DOX.md` prints `1`.
 
 ## Verify
 ```sh
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
-grep -c '^\[profile.release\]' Cargo.toml
-grep -c 'caps glibc at two arenas itself' docs/PERFORMANCE-AND-SIZING.md
-git diff --exit-code -- Cargo.lock src/lib.rs Dockerfile
+python3 scripts/check-pure-rust-crypto.py
+test "$(grep -c 'rev = "05485a4c0fdd5315e4e6954a199a55d34cd17bc1"' Cargo.toml)" = 2
+git diff --exit-code -- src tests .github
 ```
-- manual (planner only, needs Docker): `docker run --rm -v "$PWD":/src -w /src rust:1-bookworm cargo clippy --bins --locked -- -D warnings` exits 0, which compiles the Linux-only branch.
 
 ## Escalate when
-- `cargo build --locked` fails because `Cargo.lock` would change → stop, set Status: needs-human — reason: paste the error (no new dependency should be needed).
-- The sentence in sub-task 3 is not found verbatim → stop, set Status: needs-human — reason: paste the paragraph under "Memory on many-core Linux" as it is now.
-- clippy reports a lint on the new code → stop, set Status: needs-human — reason: paste the lint; do not add `#[allow]`.
+- `cargo update -p rusty-conduit-engine` changes any package other than the engine and edges it newly declares → stop, set Status: needs-human — reason: paste `git diff --stat Cargo.lock` and the changed package names.
+- No sentence in `DOX.md` mentions how the engine is pinned → stop, set Status: needs-human — reason: paste `grep -n 'rusty-conduit-engine' DOX.md`.
+- Build, clippy, or a test fails → stop, set Status: needs-human — reason: paste the first error.
 
 ## Log
 - (append-only, one line per event)
-- sub-task 1: appended `[profile.release]` block (`lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`) to `Cargo.toml`
-- sub-task 2: replaced `src/main.rs` with `cap_malloc_arenas()` calling `libc::mallopt(libc::M_ARENA_MAX, 2)` on Linux gnu when `MALLOC_ARENA_MAX` is unset
-- sub-task 3: updated the `MALLOC_ARENA_MAX` sentence in `docs/PERFORMANCE-AND-SIZING.md`
+- sub-task 1: replaced `rusty-conduit-engine` line 20 in `Cargo.toml` with `rev = "05485a4c0fdd5315e4e6954a199a55d34cd17bc1"` and `features = ["cli-support"]`.
+- sub-task 2: inserted comment and `rusty-conduit-engine` dev-dependency with `cli-support` and `test-support` directly below `[dev-dependencies]` in `Cargo.toml`.
+- sub-task 3: ran `cargo update -p rusty-conduit-engine`; `Cargo.lock` changed only `rusty-conduit-engine` (source + `libc`/`rlimit` edges) and `cargo build --locked` succeeded.
+- sub-task 4: updated `DOX.md` line 220 (`Engine split`) to document pinning by `rev` until `v0.7.0` with `default-features = false`, `cli-support`, and `test-support`.
+- phase verify: all 6 `## Verify` commands passed (exit 0).
+
+- planner accepted phase-0001: Cargo.lock diff is the engine source line plus its new `libc` / `rlimit` edges; DOX sentence correct; Verify re-run (185 passed, clippy clean, PURE_RUST_CRYPTO_OK)
 
 ## Evidence
 - (append-only: command → observed result)
-- `grep -c '^\[profile.release\]' Cargo.toml && cargo build --locked` → `1`; `Finished 'dev' profile` (exit 0)
-- `cargo build --locked && grep -c 'libc::mallopt(libc::M_ARENA_MAX, 2)' src/main.rs` → `Finished 'dev' profile`; `1` (exit 0)
-- `grep -c 'caps glibc at two arenas itself' docs/PERFORMANCE-AND-SIZING.md` and `grep -c 'For the prebuilt Linux binaries, set it' docs/PERFORMANCE-AND-SIZING.md` → `1` and `0`
-- Verify (`cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `grep -c '^\[profile.release\]' Cargo.toml`, `grep -c 'caps glibc at two arenas itself' docs/PERFORMANCE-AND-SIZING.md`, `git diff --exit-code -- Cargo.lock src/lib.rs Dockerfile`) → all exited 0; all unit and integration tests passed; greps printed `1` and `1`
-- planner (claude-opus-5-5): rust:1-bookworm `rustup component add clippy && cargo clippy --bins --locked -- -D warnings` → exit 0 (Linux glibc branch compiles clean)
+- `grep -c 'rev = "05485a4c0fdd5315e4e6954a199a55d34cd17bc1"' Cargo.toml` → `1` (exit 0)
+- `grep -c 'rev = "05485a4c0fdd5315e4e6954a199a55d34cd17bc1"' Cargo.toml` → `2` (exit 0)
+- `cargo update -p rusty-conduit-engine && git diff Cargo.lock | grep -c '^[-+]source = "git+https://github.com/jpbaking/rusty-conduit-engine' && cargo build --locked` → `2`, build succeeded in 2.87s (exit 0; only `rusty-conduit-engine` changed in `Cargo.lock`)
+- `grep -c 'by `rev` until the engine' DOX.md` → `1` (exit 0)
+- `cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked && python3 scripts/check-pure-rust-crypto.py && test "$(grep -c 'rev = "05485a4c0fdd5315e4e6954a199a55d34cd17bc1"' Cargo.toml)" = 2 && git diff --exit-code -- src tests .github` → exit 0 (clippy clean, all unit & integration tests passed, `PURE_RUST_CRYPTO_OK`, rev count = 2, no diff in `src/`, `tests/`, `.github/`)

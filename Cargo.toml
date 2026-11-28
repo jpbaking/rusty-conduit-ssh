@@ -17,7 +17,7 @@ path = "src/main.rs"
 # Shared proxy engine: listeners, mux, HTTP/HTTPS, SOCKS4/4a/5, MITM, filter, logging,
 # routing, and upstream dialers. `default-features = false`: rusty-conduit-ssh has no
 # routing rules, so the regex-based rule matcher (`routing` feature) is not needed.
-rusty-conduit-engine = { git = "https://github.com/jpbaking/rusty-conduit-engine", tag = "v0.6.0", default-features = false }
+rusty-conduit-engine = { git = "https://github.com/jpbaking/rusty-conduit-engine", rev = "05485a4c0fdd5315e4e6954a199a55d34cd17bc1", default-features = false, features = ["cli-support"] }
 
 # Async runtime & utilities
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal", "fs", "io-std", "process"] }
@@ -33,10 +33,11 @@ humantime = "2"
 thiserror = "2"
 
 [target.'cfg(unix)'.dependencies]
-rlimit = "0.12"
 libc = "0.2"
 
 [dev-dependencies]
+# Shared unit-test fixtures (test CA, echo/origin servers, TLS client, log capture).
+rusty-conduit-engine = { git = "https://github.com/jpbaking/rusty-conduit-engine", rev = "05485a4c0fdd5315e4e6954a199a55d34cd17bc1", default-features = false, features = ["cli-support", "test-support"] }
 # Test fixtures (origin servers, MITM/TLS clients, CA generation). The engine owns the
 # runtime HTTP/TLS stack; these stay pure-Rust (`ring` provider, no OpenSSL / aws-lc).
 bytes = "1"

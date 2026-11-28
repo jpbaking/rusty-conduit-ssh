@@ -8,14 +8,14 @@
 //! proxy ([`reverse`]: a second engine server with direct egress, exposed via `ssh -R`).
 
 pub mod config;
-pub mod fdlimit;
 pub mod net;
-pub mod preflight;
 pub mod reverse;
 pub mod ssh;
 #[cfg(test)]
 mod test_support;
 
+pub use rusty_conduit_engine::cli_support::shutdown_signal;
+pub use rusty_conduit_engine::cli_support::{fdlimit, preflight};
 pub use rusty_conduit_engine::{
     filter, http, logging, mitm, mux, router, routing, server, socks, upstream,
 };
@@ -189,20 +189,16 @@ pub async fn run_until(cfg: Config, logger: Logger, interrupted: CancellationTok
             return ExitCode::from(EXIT_FATAL);
         }
     };
-    if let Err(e) = preflight_before_ssh(&cfg, &tunnel_cfg) {
-        logger.fatal(e);
-        if let Err(e) = access.shutdown().await {
-            logger.error(format!("failed to flush access logs: {e}"));
-        }
-        logger.flush();
-        return ExitCode::from(EXIT_FATAL);
-    }
-
-    // Bound before `ssh` starts so the `-R` targets are known and survive reconnects.
-    let reverse = match ReverseProxy::start(&cfg, &access, &logger, &error_page).await {
-        Ok(reverse) => reverse,
-        Err(message) => {
-            logger.fatal(message);
+    // The same checks as `preflight_before_ssh`, but the MITM state is kept: it is built once
+    // here (before `ssh` starts, so a bad CA fails first) and shared by the reverse proxy and
+    // the forward engines instead of loading the CA again for each.
+    let mitm = match MitmState::from_options(&cfg.mitm_options())
+        .map_err(|e| format!("MITM setup failed: {e}"))
+        .and_then(|mitm| ssh::check_ssh_setup(&tunnel_cfg).map(|()| mitm))
+    {
+        Ok(mitm) => mitm,
+        Err(e) => {
+            logger.fatal(e);
             if let Err(e) = access.shutdown().await {
                 logger.error(format!("failed to flush access logs: {e}"));
             }
@@ -210,6 +206,23 @@ pub async fn run_until(cfg: Config, logger: Logger, interrupted: CancellationTok
             return ExitCode::from(EXIT_FATAL);
         }
     };
+    if let Some(m) = &mitm {
+        m.cache.set_logger(logger.clone());
+    }
+
+    // Bound before `ssh` starts so the `-R` targets are known and survive reconnects.
+    let reverse =
+        match ReverseProxy::start(&cfg, mitm.as_ref(), &access, &logger, &error_page).await {
+            Ok(reverse) => reverse,
+            Err(message) => {
+                logger.fatal(message);
+                if let Err(e) = access.shutdown().await {
+                    logger.error(format!("failed to flush access logs: {e}"));
+                }
+                logger.flush();
+                return ExitCode::from(EXIT_FATAL);
+            }
+        };
     if let Some(reverse) = &reverse {
         tunnel_cfg.reverse_forwards = reverse.forwards().to_vec();
     }
@@ -228,6 +241,7 @@ pub async fn run_until(cfg: Config, logger: Logger, interrupted: CancellationTok
         ForwardInputs {
             dialer,
             error_page: &error_page,
+            mitm: mitm.as_ref(),
         },
         &tunnel_lost,
         &interrupted,
@@ -254,10 +268,12 @@ pub async fn run_until(cfg: Config, logger: Logger, interrupted: CancellationTok
     code
 }
 
-/// What the forward engines are built from: the tunnel dialer and the loaded error page.
+/// What the forward engines are built from: the tunnel dialer, the loaded error page, and the
+/// MITM state built once at startup (shared with the reverse proxy).
 struct ForwardInputs<'a> {
     dialer: Arc<dyn UpstreamDialer>,
     error_page: &'a ErrorPageTemplate,
+    mitm: Option<&'a MitmState>,
 }
 
 /// Wait for the tunnel, then bind and run the server until it has drained. An `Err` is a
@@ -271,16 +287,11 @@ async fn serve(
     tunnel_lost: &CancellationToken,
     interrupted: &CancellationToken,
 ) -> Result<(), String> {
-    // Built before waiting so a bad CA fails without sitting through SSH authentication.
     let mitm = if cfg.forward_enabled() {
-        MitmState::from_options(&cfg.mitm_options())
-            .map_err(|e| format!("MITM setup failed: {e}"))?
+        forward.mitm
     } else {
         None
     };
-    if let Some(m) = &mitm {
-        m.cache.set_logger(logger.clone());
-    }
 
     tokio::select! {
         biased;
@@ -305,7 +316,7 @@ async fn serve(
     let access = access.clone().with_direction(ProxyDirection::Forward);
     let (http, socks) = build_engines_with(
         cfg,
-        mitm.as_ref(),
+        mitm,
         &access,
         logger,
         routing,
@@ -316,7 +327,7 @@ async fn serve(
         .await
         .map_err(|e| e.to_string())?;
     // The leaf-certificate reaper runs only when MITM is enabled and stops on shutdown.
-    let reaper = mitm.as_ref().map(|m| {
+    let reaper = mitm.map(|m| {
         m.cache
             .spawn_reaper(server.shutdown_token(), logger.clone())
     });
@@ -402,43 +413,6 @@ pub(crate) fn build_engines_with(
         socks = socks.with_guard(Arc::new(socks::web_guard::WebGuard));
     }
     (http, socks)
-}
-
-/// Resolve when the process receives `Ctrl+C` (all platforms) or `SIGTERM` (Unix).
-///
-/// If a signal handler cannot be installed the error is logged and that source is ignored.
-pub async fn shutdown_signal(logger: &Logger) {
-    let ctrl_c = async {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => logger.info("received Ctrl+C"),
-            Err(e) => {
-                logger.error(format!("failed to listen for Ctrl+C: {e}"));
-                std::future::pending::<()>().await;
-            }
-        }
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        use tokio::signal::unix::{signal, SignalKind};
-        match signal(SignalKind::terminate()) {
-            Ok(mut sig) => {
-                sig.recv().await;
-                logger.info("received SIGTERM");
-            }
-            Err(e) => {
-                logger.error(format!("failed to listen for SIGTERM: {e}"));
-                std::future::pending::<()>().await;
-            }
-        }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        () = ctrl_c => {}
-        () = terminate => {}
-    }
 }
 
 /// The offline checks startup would fail on before launching `ssh` (see [`preflight`]):
@@ -1010,7 +984,7 @@ mod tests {
         };
         let template = ErrorPageTemplate::from_template("<p>custom {{status}} [{{target}}]</p>");
         let (access, _log) = capture_access().await;
-        let reverse = ReverseProxy::start(&cfg, &access, &quiet_logger(), &template)
+        let reverse = ReverseProxy::start(&cfg, None, &access, &quiet_logger(), &template)
             .await
             .unwrap()
             .expect("reverse proxy enabled");

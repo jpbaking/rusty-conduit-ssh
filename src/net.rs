@@ -10,24 +10,17 @@
 //! engine's [`DirectDialer`].
 
 use std::io;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
 pub use rusty_conduit_engine::net::*;
+use rusty_conduit_engine::upstream::socks5;
 pub use rusty_conduit_engine::upstream::{
     DialError, DialFuture, DirectDialer, UpstreamDialer, UpstreamStream,
 };
-
-const SOCKS_VERSION: u8 = 0x05;
-const METHOD_NO_AUTH: u8 = 0x00;
-const CMD_CONNECT: u8 = 0x01;
-const ATYP_IPV4: u8 = 0x01;
-const ATYP_DOMAIN: u8 = 0x03;
-const ATYP_IPV6: u8 = 0x04;
 
 /// Live state of the SSH dynamic tunnel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,10 +62,15 @@ impl UpstreamDialer for Socks5UpstreamDialer {
                     )));
                 }
             };
-            let request = encode_connect_request(&host, port)?;
-            let stream = tokio::time::timeout(timeout, socks5_connect(proxy, &request))
-                .await
-                .map_err(|_| timed_out(&host, port, timeout))??;
+            let request = socks5::encode_connect_request(&host, port)?;
+            let stream = tokio::time::timeout(timeout, async {
+                let mut stream = TcpStream::connect(proxy).await?;
+                stream.set_nodelay(true)?;
+                socks5::handshake(&mut stream, None, &request).await?;
+                Ok::<_, io::Error>(stream)
+            })
+            .await
+            .map_err(|_| timed_out(&host, port, timeout))??;
             Ok(UpstreamStream::Tcp(stream))
         })
     }
@@ -95,12 +93,6 @@ fn not_connected(message: String) -> io::Error {
     .into_io()
 }
 
-fn strip_brackets(host: &str) -> &str {
-    host.strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host)
-}
-
 /// Typed [`DialError::Timeout`] (kind [`io::ErrorKind::TimedOut`], HTTP `504`).
 fn timed_out(host: &str, port: u16, timeout: Duration) -> io::Error {
     DialError::Timeout {
@@ -112,126 +104,20 @@ fn timed_out(host: &str, port: u16, timeout: Duration) -> io::Error {
     .into_io()
 }
 
-/// Build the RFC 1928 `CONNECT` request. Non-literal hosts are always sent as `ATYP=0x03`.
-fn encode_connect_request(host: &str, port: u16) -> io::Result<Vec<u8>> {
-    let mut request = vec![SOCKS_VERSION, CMD_CONNECT, 0x00];
-    let bracketed = host.starts_with('[') || host.ends_with(']');
-    let bare = strip_brackets(host);
-    if bracketed && bare.parse::<Ipv6Addr>().is_err() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("invalid bracketed IPv6 literal: {host:?}"),
-        ));
-    }
-    match bare.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => {
-            request.push(ATYP_IPV4);
-            request.extend_from_slice(&ip.octets());
-        }
-        Ok(IpAddr::V6(ip)) => {
-            request.push(ATYP_IPV6);
-            request.extend_from_slice(&ip.octets());
-        }
-        Err(_) => {
-            let len = u8::try_from(bare.len())
-                .ok()
-                .filter(|len| *len > 0)
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("SOCKS5 domain must be 1-255 bytes, got {}", bare.len()),
-                    )
-                })?;
-            request.push(ATYP_DOMAIN);
-            request.push(len);
-            request.extend_from_slice(bare.as_bytes());
-        }
-    }
-    request.extend_from_slice(&port.to_be_bytes());
-    Ok(request)
-}
-
-/// Map a non-zero SOCKS5 reply code to an [`io::Error`].
-fn reply_error(code: u8) -> io::Error {
-    let (kind, message) = match code {
-        0x01 => (io::ErrorKind::Other, "general SOCKS server failure"),
-        0x02 => (
-            io::ErrorKind::PermissionDenied,
-            "connection not allowed by ruleset",
-        ),
-        0x03 => (io::ErrorKind::NetworkUnreachable, "network unreachable"),
-        0x04 => (io::ErrorKind::HostUnreachable, "host unreachable"),
-        0x05 => (io::ErrorKind::ConnectionRefused, "connection refused"),
-        0x06 => (io::ErrorKind::TimedOut, "TTL expired"),
-        0x07 => (io::ErrorKind::Unsupported, "command not supported"),
-        0x08 => (io::ErrorKind::Unsupported, "address type not supported"),
-        _ => (io::ErrorKind::Other, "unknown SOCKS5 reply"),
-    };
-    io::Error::new(kind, format!("SOCKS5 upstream: {message} (0x{code:02x})"))
-}
-
-async fn socks5_connect(proxy: SocketAddr, request: &[u8]) -> io::Result<TcpStream> {
-    let mut stream = TcpStream::connect(proxy).await?;
-    stream.set_nodelay(true)?;
-
-    stream
-        .write_all(&[SOCKS_VERSION, 0x01, METHOD_NO_AUTH])
-        .await?;
-    let mut choice = [0u8; 2];
-    stream.read_exact(&mut choice).await?;
-    if choice[0] != SOCKS_VERSION {
-        return Err(invalid_data(format!(
-            "unexpected SOCKS version 0x{:02x} in method reply",
-            choice[0]
-        )));
-    }
-    if choice[1] != METHOD_NO_AUTH {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("SOCKS5 proxy refused no-auth method (0x{:02x})", choice[1]),
-        ));
-    }
-
-    stream.write_all(request).await?;
-    let mut head = [0u8; 4];
-    stream.read_exact(&mut head).await?;
-    if head[0] != SOCKS_VERSION {
-        return Err(invalid_data(format!(
-            "unexpected SOCKS version 0x{:02x} in connect reply",
-            head[0]
-        )));
-    }
-    if head[1] != 0x00 {
-        return Err(reply_error(head[1]));
-    }
-
-    // Consume BND.ADDR and BND.PORT so the caller's stream starts at the first payload byte.
-    let addr_len = match head[3] {
-        ATYP_IPV4 => 4,
-        ATYP_IPV6 => 16,
-        ATYP_DOMAIN => usize::from(stream.read_u8().await?),
-        other => {
-            return Err(invalid_data(format!(
-                "unknown SOCKS5 bound address type 0x{other:02x}"
-            )));
-        }
-    };
-    let mut bound = [0u8; 257];
-    stream.read_exact(&mut bound[..addr_len + 2]).await?;
-    Ok(stream)
-}
-
-fn invalid_data(message: String) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusty_conduit_engine::upstream::socks5::encode_connect_request;
+    use std::net::Ipv6Addr;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::task::JoinHandle;
 
     const T: Duration = Duration::from_secs(5);
+
+    const ATYP_IPV4: u8 = 0x01;
+    const ATYP_DOMAIN: u8 = 0x03;
+    const ATYP_IPV6: u8 = 0x04;
 
     /// One-shot SOCKS5 server: returns the raw CONNECT request it received.
     async fn mock_socks(reply: Vec<u8>) -> (SocketAddr, JoinHandle<Vec<u8>>) {

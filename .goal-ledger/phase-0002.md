@@ -1,39 +1,26 @@
-# phase-0002 — Version banner, CLI contract rows, release tag guard, and pure-Rust crypto gate
+# phase-0002 — Use the engine's fdlimit, preflight, shutdown_signal, app_version!, and test fixtures
 
 - Status: done
 - Owner: executor
 - Depends on: phase-0001
-- Goal: Log the tag-driven version at startup, lock four shared flags in the contract test, guard releases against a tag that disagrees with `Cargo.toml`, and run the pure-Rust crypto check in CI.
+- Goal: Delete rusty-conduit-ssh's copies of code the engine now provides, keeping the crate's public names as re-exports so callers and tests are unchanged.
 - Done when: every command in `## Verify` exits 0.
-- Pattern to follow: `../rusty-conduit/src/lib.rs:48` (startup banner using `config::app_version()`), `../rusty-conduit/.github/workflows/release.yml:78-101` (the "Derive release version" and "Build release binary" steps), `../rusty-conduit-engine/.github/workflows/ci.yml:26` (crypto check step)
+- Pattern to follow: `../rusty-conduit/src/lib.rs` (its two `pub use rusty_conduit_engine::cli_support::...` lines) and `../rusty-conduit/src/test_support.rs` (the two-line re-export) — rusty-conduit made exactly this change
 
 ## Context
-The banner uses `env!("CARGO_PKG_VERSION")`, so it drops the `-dev` and pre-release suffixes that `--version` (via `config::app_version()`) reports. rusty-conduit already does this correctly.
-This repo's `--mitm-insecure-host`, `--mitm-bypass-host`, `--mitm-insecure`, and `--error-page` help already matches rusty-conduit's canonical wording (the planner compared `src/config.rs:407-448`), so only the test changes.
-Only rusty-conduit's `release.yml` aborts when the `vX.Y.Z` tag does not match the `Cargo.toml` version. Its two steps (derive the version and check it, then one bash build step that works on every runner, Git Bash included on Windows) replace this repo's separate Unix and Windows build steps. Nothing else in `release.yml` changes.
-The crypto check script is generic; copy it unchanged from the engine. If a new contract row's help assertion fails, stop and escalate: the strings below are the family's canonical text and were copied from rusty-conduit.
+The engine's `cli_support::{fdlimit, preflight, shutdown_signal}` are byte-identical to this crate's copies (only `use` paths differ). The engine's `test_support` is rusty-conduit's copy: same helper names, but `TestCa.cert_der` is `Vec<u8>` here it was `CertificateDer<'static>` (no code outside `src/test_support.rs` reads that field) and the ssh-only `direct_dialer()` is not in the engine, so it stays in `src/test_support.rs`. `app_version!` must expand in this crate, so `config::app_version()` keeps its signature and calls it. `rlimit` was used only by `src/fdlimit.rs`; keep `libc` (used by `src/main.rs` and `src/ssh.rs`).
 
 ## Scope
-- In: `src/lib.rs` (`log_startup` only), `tests/cli_contract.rs`, `.github/workflows/release.yml`, `.github/workflows/ci.yml`, `scripts/check-pure-rust-crypto.py` (new), `DOX.md` (Verification and release text only)
-- Out: `src/config.rs`, `src/ssh.rs`, `src/net.rs`, `src/reverse.rs`, `Cargo.toml`, `Cargo.lock`, `Dockerfile`, `docs/`
+- In: `src/lib.rs`, `src/config.rs` (the `app_version` body only), `src/fdlimit.rs` (delete), `src/preflight.rs` (delete), `src/test_support.rs`, `Cargo.toml` (remove the `rlimit` line only), `Cargo.lock`, `DOX.md` (the Open-file limit, `validate` subcommand, and Test harnesses Feature Map lines only)
+- Out: `tests/`, `src/main.rs`, `src/net.rs`, `src/ssh.rs`, `src/reverse.rs`, every other part of `src/config.rs`, `.github/`, `docs/`
 
 ## Sub-tasks
-1. [done] In `src/lib.rs` `log_startup` (lines 106-110), replace the multi-line `logger.info(format!("rusty-conduit-ssh v{} starting", env!("CARGO_PKG_VERSION")));` call with exactly `logger.info(format!("rusty-conduit-ssh v{} starting", config::app_version()));` — done when: `grep -c 'CARGO_PKG_VERSION' src/lib.rs` prints `0` and `cargo build --locked` succeeds.
-2. [done] In `tests/cli_contract.rs` `SHARED_FLAGS`, insert these three rows directly after the `("mitm-cert-cache-max-entries", ...)` row, exactly: (block 1 below) and this row directly after the `("socks-block-web", ...)` row, exactly: (block 2 below) — done when: `cargo test --locked --test cli_contract` passes.
-   Block 1:
-   ```rust
-       ("mitm-insecure-host", Some("RULE"), "Accept invalid/self-signed upstream TLS certificates under MITM for matching destinations (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated"),
-       ("mitm-bypass-host", Some("RULE"), "Exclude matching destinations (IP, CIDR, FQDN, or *.domain) from MITM interception: they get an opaque CONNECT tunnel instead; repeatable or comma-separated"),
-       ("mitm-insecure", None, "UNSAFE blind trust: skip upstream TLS certificate verification for ALL MITM targets"),
-   ```
-   Block 2:
-   ```rust
-       ("error-page", Some("PATH"), "HTML template file for proxy-generated HTTP error pages (placeholders: {{status}}, {{reason}}, {{message}}, {{target}}) [default: built-in page]"),
-   ```
-3. [done] In `.github/workflows/release.yml`, delete every line from the comment line containing ``--version` reports the tag`` (line 77) up to, but not including, the line `      - name: Package archive (Unix)`. In their place paste lines 78-101 of `../rusty-conduit/.github/workflows/release.yml` (its comment, the `Derive release version` step, the `Build release binary` step, and the blank line after it) unchanged — done when: `diff <(awk '/reports the tag/,/Package archive \(Unix\)/' ../rusty-conduit/.github/workflows/release.yml) <(awk '/reports the tag/,/Package archive \(Unix\)/' .github/workflows/release.yml)` prints nothing and exits 0, and `grep -c 'does not match Cargo.toml version' .github/workflows/release.yml` prints `1`.
-4. [done] Run `mkdir -p scripts && cp ../rusty-conduit-engine/scripts/check-pure-rust-crypto.py scripts/ && chmod 755 scripts/check-pure-rust-crypto.py`. Then insert `      - run: python3 scripts/check-pure-rust-crypto.py` directly after `      - run: cargo clippy --all-targets --locked -- -D warnings` in `.github/workflows/ci.yml` (`lint` job), and directly after `      - run: cargo test --locked` in `.github/workflows/release.yml` (`verify` job) — done when: `python3 scripts/check-pure-rust-crypto.py` prints `PURE_RUST_CRYPTO_OK` and `grep -c 'check-pure-rust-crypto.py'` prints `1` for each workflow file.
-5. [done] In `DOX.md`, wherever the Verification commands are listed (`cargo fmt --check`, `cargo clippy ...`, `cargo test --locked`), add `python3 scripts/check-pure-rust-crypto.py` after `cargo test --locked`; and where `DOX.md` describes `release.yml`, add that the tag's `X.Y.Z` base must equal the `Cargo.toml` version or the build fails (wording as in `../rusty-conduit/DOX.md`, which says "the tag's `X.Y.Z` base must equal the `Cargo.toml` version (the build fails otherwise)") — done when: `grep -c 'check-pure-rust-crypto.py' DOX.md` and `grep -c 'base must equal the' DOX.md` each print at least `1`.
-6. [done] Fix-up: wrap the `logger.info(format!(...))` call in `src/lib.rs` `log_startup` to match `rustfmt` output so `cargo fmt --check` passes — done when: `cargo fmt --check` exits 0.
+1. [done] `git rm src/fdlimit.rs src/preflight.rs`; in `src/lib.rs` delete the lines `pub mod fdlimit;` and `pub mod preflight;` and add `pub use rusty_conduit_engine::cli_support::{fdlimit, preflight};` below the `pub mod` block — done when: `cargo build --locked` succeeds and `test ! -e src/fdlimit.rs && test ! -e src/preflight.rs` exits 0.
+2. [done] In `src/lib.rs`, delete `pub async fn shutdown_signal` with its three doc-comment lines (currently lines 407-409, starting `/// Resolve when the process receives ...`) through the function's closing `}`, and add `pub use rusty_conduit_engine::cli_support::shutdown_signal;` next to the line from sub-task 1. Remove any `use` that becomes unused (clippy names it) — done when: `grep -c 'fn shutdown_signal' src/lib.rs` prints `0` and `cargo clippy --all-targets --locked -- -D warnings` passes.
+3. [done] In `src/config.rs`, replace the body of `pub fn app_version() -> &'static str` with `rusty_conduit_engine::app_version!()`, keeping the doc comment and signature — done when: `cargo test --locked app_version_is_release_tag_or_dev` passes.
+4. [done] Replace `src/test_support.rs` with exactly: the line `//! Unit-test fixtures: the engine's \`test-support\` helpers plus the ssh-only direct dialer.`, a blank line, `use std::sync::Arc;`, a blank line, `use crate::net::{DirectDialer, UpstreamDialer};`, a blank line, `pub(crate) use rusty_conduit_engine::test_support::*;`, a blank line, then the `direct_dialer` function copied unchanged from the current file (its doc comment `/// Dialer for isolated tests: connects directly, without a tunnel.` and body `Arc::new(DirectDialer::new())`) — done when: `cargo test --locked --lib` passes.
+5. [done] In `Cargo.toml`, delete the line `rlimit = "0.12"` (keep `libc = "0.2"`), then run `cargo build` once without `--locked` — done when: `cargo build --locked` succeeds and `grep -c '^rlimit' Cargo.toml` prints `0`.
+6. [done] In `DOX.md` Feature Map: in **Open-file limit** replace ``Start: `src/fdlimit.rs`.`` with ``Start: `src/lib.rs` (`fd_budget`, via the engine's `cli_support::fdlimit`).`` and remove any `Cargo.toml` (`rlimit`) mention on that line; in **`validate` subcommand** replace every `` `src/preflight.rs` `` with ``the engine's `cli_support::preflight` ``; in **Test harnesses** replace `` `src/test_support.rs` `` with `` `src/test_support.rs` (the engine's `test-support` fixtures plus `direct_dialer`) `` — done when: `grep -c 'src/fdlimit.rs\|src/preflight.rs' DOX.md` prints `0`.
 
 ## Verify
 ```sh
@@ -41,36 +28,35 @@ cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 python3 scripts/check-pure-rust-crypto.py
-test "$(grep -c 'CARGO_PKG_VERSION' src/lib.rs)" = 0
-diff <(awk '/reports the tag/,/Package archive \(Unix\)/' ../rusty-conduit/.github/workflows/release.yml) <(awk '/reports the tag/,/Package archive \(Unix\)/' .github/workflows/release.yml)
-test "$(grep -c 'check-pure-rust-crypto.py' .github/workflows/ci.yml)" = 1
-test "$(grep -c 'check-pure-rust-crypto.py' .github/workflows/release.yml)" = 1
-ruby -ryaml -e 'ARGV.each { |f| YAML.load_file(f) }' .github/workflows/ci.yml .github/workflows/release.yml
-git diff --exit-code -- src/config.rs src/ssh.rs src/net.rs src/reverse.rs Cargo.toml Cargo.lock Dockerfile docs
+test ! -e src/fdlimit.rs && test ! -e src/preflight.rs
+test "$(grep -c 'fn shutdown_signal' src/lib.rs)" = 0
+grep -q 'pub(crate) use rusty_conduit_engine::test_support::\*;' src/test_support.rs
+git diff --exit-code -- tests src/main.rs src/net.rs src/ssh.rs src/reverse.rs .github docs
 ```
 
 ## Escalate when
-- A contract row fails (help text, value name, env var, or visibility) → stop, set Status: needs-human — reason: paste the failing assertion.
-- An existing test asserts the old banner text → stop, set Status: needs-human — reason: name the test and paste its assertion.
-- `python3 scripts/check-pure-rust-crypto.py` reports a banned crate → stop, set Status: needs-human — reason: paste its output.
+- A unit test fails after switching `test_support` (a fixture differs from ssh's old copy, for example the `cert_der` type) → stop, set Status: needs-human — reason: name the test and paste the failure.
+- Something outside the deleted code calls a name the engine does not export → stop, set Status: needs-human — reason: name it and its call site.
+- Removing `rlimit` breaks the build → stop, set Status: needs-human — reason: paste the error.
 
 ## Log
 - (append-only, one line per event)
-- planner: before delegation, shifted the rusty-conduit release.yml line refs from 77-100 to 78-101 (rusty-conduit gained the crypto-check step in its verify job at fcc6cd4); the awk-based done-when check is unchanged
-- executor: sub-task 1 done — updated `log_startup` in `src/lib.rs` to use `config::app_version()`
-- executor: sub-task 2 done — added 4 shared flag rows (`mitm-insecure-host`, `mitm-bypass-host`, `mitm-insecure`, `error-page`) to `tests/cli_contract.rs`
-- executor: sub-task 3 done — replaced release build steps in `.github/workflows/release.yml` with `Derive release version` + `Build release binary` from `../rusty-conduit/.github/workflows/release.yml`
-- executor: sub-task 4 done — copied `scripts/check-pure-rust-crypto.py` from `../rusty-conduit-engine/scripts/` and wired it into `.github/workflows/ci.yml` (`lint`) and `.github/workflows/release.yml` (`verify`)
-- executor: sub-task 5 done — added `python3 scripts/check-pure-rust-crypto.py` to Verification and tag base check note to release description in `DOX.md`
-- executor: Verify failed on `cargo fmt --check` for `src/lib.rs:107`; added fix-up sub-task 6
-- executor: sub-task 6 done — wrapped `logger.info(format!(...))` in `src/lib.rs` `log_startup` per `rustfmt`; all Verify checks pass
+- sub-task 1: removed `src/fdlimit.rs` and `src/preflight.rs`, replaced `pub mod fdlimit;`/`pub mod preflight;` in `src/lib.rs` with `pub use rusty_conduit_engine::cli_support::{fdlimit, preflight};`
+- sub-task 2: deleted `shutdown_signal` from `src/lib.rs` and re-exported `rusty_conduit_engine::cli_support::shutdown_signal`
+- sub-task 3: replaced `app_version()` body in `src/config.rs` with `rusty_conduit_engine::app_version!()`
+- sub-task 4: replaced `src/test_support.rs` with the engine `test_support::*` re-export plus `direct_dialer()`
+- sub-task 5: removed `rlimit = "0.12"` from `Cargo.toml` and refreshed `Cargo.lock`
+- sub-task 6: updated `DOX.md` Feature Map entries for Open-file limit, `validate` subcommand, and Test harnesses
+- verify: all `## Verify` commands passed
+
+- planner accepted phase-0002: diff matches the sub-tasks; Verify re-run (177 passed — the 8 fewer are the 4 + 4 unit tests of the deleted fdlimit.rs / preflight.rs, now in the engine; clippy clean; PURE_RUST_CRYPTO_OK)
 
 ## Evidence
 - (append-only: command → observed result)
-- `grep -c 'CARGO_PKG_VERSION' src/lib.rs; cargo build --locked` → `0` and `Finished dev profile [unoptimized + debuginfo] target(s) in 4.18s` (exit 0)
-- `cargo test --locked --test cli_contract` → `test result: ok. 3 passed; 0 failed` (exit 0)
-- `diff <(awk '/reports the tag/,/Package archive \(Unix\)/' ../rusty-conduit/.github/workflows/release.yml) <(awk '/reports the tag/,/Package archive \(Unix\)/' .github/workflows/release.yml) && grep -c 'does not match Cargo.toml version' .github/workflows/release.yml` → empty diff and `1` (exit 0)
-- `python3 scripts/check-pure-rust-crypto.py && grep -c 'check-pure-rust-crypto.py' .github/workflows/ci.yml .github/workflows/release.yml` → `PURE_RUST_CRYPTO_OK`, `ci.yml:1`, `release.yml:1` (exit 0)
-- `grep -c 'check-pure-rust-crypto.py' DOX.md && grep -c 'base must equal the' DOX.md` → `1` and `1` (exit 0)
-- `cargo fmt --check` → exit 1 (diff in `src/lib.rs:104`, wants multi-line `logger.info(format!(...))`)
-- full `## Verify` block (`cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `python3 scripts/check-pure-rust-crypto.py`, `grep`/`diff`/`ruby -ryaml`/`git diff --exit-code`) → `PURE_RUST_CRYPTO_OK`, `ALL_VERIFY_OK` (all tests passed, exit 0)
+- `git rm src/fdlimit.rs src/preflight.rs && cargo build --locked && test ! -e src/fdlimit.rs && test ! -e src/preflight.rs` → exit 0, compiled cleanly in 0.76s
+- `grep -c 'fn shutdown_signal' src/lib.rs || true; cargo clippy --all-targets --locked -- -D warnings` → `0`, clippy passed in 0.43s
+- `cargo test --locked app_version_is_release_tag_or_dev` → exit 0, 1 passed; 0 failed
+- `cargo test --locked --lib` → exit 0, 117 passed; 0 failed
+- `cargo build && cargo build --locked && (grep -c '^rlimit' Cargo.toml || true)` → exit 0, built cleanly and printed `0`
+- `grep -c 'src/fdlimit.rs\|src/preflight.rs' DOX.md || true` → `0`
+- `cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked && python3 scripts/check-pure-rust-crypto.py && test ! -e src/fdlimit.rs && test ! -e src/preflight.rs && test "$(grep -c 'fn shutdown_signal' src/lib.rs)" = 0 && grep -q 'pub(crate) use rusty_conduit_engine::test_support::\*;' src/test_support.rs && git diff --exit-code -- tests src/main.rs src/net.rs src/ssh.rs src/reverse.rs .github docs` → exit 0 (177 tests passed, `PURE_RUST_CRYPTO_OK`)

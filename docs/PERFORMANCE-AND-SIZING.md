@@ -16,7 +16,7 @@ This guide documents `rusty-conduit-ssh`'s memory, CPU, file-descriptor, and lis
 | DNS lookups | **Never, and never local on the forward path.** Hostnames go through the tunnel unresolved and are resolved on the SSH target. The reverse proxy resolves through your machine's resolver on every dial. |
 | Upstream connections | **Never pooled across clients.** Each client connection gets its own channel in the SSH session (forward) or its own direct connection (reverse). |
 | Request / response bodies | **Never buffered in full.** Streamed frame by frame. |
-| MITM leaf certificates | **Yes — the only cache.** Bounded by `--mitm-cert-ttl` (default `1h`) and `--mitm-cert-cache-max-entries` (default `10240`). The forward and reverse proxies each keep their own cache. |
+| MITM leaf certificates | **Yes — the only cache.** Bounded by `--mitm-cert-ttl` (default `1h`) and `--mitm-cert-cache-max-entries` (default `10240`). The forward and reverse proxies share one cache, and the CA is loaded once per run. |
 
 ---
 

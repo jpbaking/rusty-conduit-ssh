@@ -1,64 +1,57 @@
-# phase-0003 — ssh child lifecycle: libc::kill, Linux parent-death signal, jittered backoff, post-ready liveness
+# phase-0003 — Use the engine's SOCKS5 client framing in the tunnel dialer
 
 - Status: done
-- Owner: planner
+- Owner: executor
 - Depends on: phase-0002
-- Goal: Stop `ssh` with `libc::kill` instead of spawning `/bin/kill`, make the `ssh` child die with this process on Linux, spread reconnects with ±20% jitter, and report the tunnel ready only while `ssh` is still running (after a short settle when `-R` forwards are configured).
-- Done when: every command in `## Verify` exits 0, and the planner's Linux container check (manual line in `## Verify`) passes.
-- Pattern to follow: `../rusty-conduit-gui/crates/conduit-openssh/src/orphan.rs:14-53` (`guard_command` + `set_parent_death_signal`: `PR_SET_PDEATHSIG(SIGTERM)` in `pre_exec`, then a `getppid` check that closes the race where the parent died first)
+- Goal: Make `Socks5UpstreamDialer` speak SOCKS5 through `rusty_conduit_engine::upstream::socks5::{encode_connect_request, handshake}` and delete this crate's own framing, keeping the tunnel-state handling, timeout error, and every test.
+- Done when: every command in `## Verify` exits 0 and all tests in `src/net.rs` pass unchanged.
+- Pattern to follow: `src/net.rs:57-78` (`Socks5UpstreamDialer::connect`, which keeps its shape)
 
 ## Context
-B-03: `kill_on_drop(true)` only works while this process runs its destructors; on `SIGKILL` or the OOM killer, `ssh -N -D -R` is reparented to PID 1 and holds its remote `-R` ports, so a restarted instance fails with `ExitOnForwardFailure=yes`. Linux `PR_SET_PDEATHSIG` fires when the spawning *thread* exits. `run_attempt` spawns from a Tokio runtime worker (or the `block_on` thread), and those live as long as the runtime, so a direct `pre_exec` is enough here. The GUI needs a dedicated thread only because it spawns from the blocking pool.
-P-12: `request_terminate` (`src/ssh.rs:564-578`) forks `/bin/kill`; `libc` is already a Unix dependency. Reconnects of many instances retry in lockstep, so add ±20% jitter to the *sleep* while the backoff state (`next_delay`, `src/ssh.rs:319-321`) and its tests stay unchanged.
-B-11: the `-D` port can be answered by another local SOCKS5 server between `pick_loopback_port` and `ssh` binding it, and with `-R` the `-D` probe can pass before sshd rejects `tcpip-forward`. In both cases `ssh` exits on its own. Checking that the child is still alive (and, with `-R`, waiting a 1 s settle) before `TunnelState::Ready` stops a false "ready". `REVERSE_STABLE_UPTIME` stays as it is.
-Deferred by plan: macOS and Windows parent-death watchdogs.
-Escalation answered (user, 2026-11-28): the 1 s `REVERSE_READY_GRACE` made `tests/reverse_proxy.rs::reverse_only_mode_exits_cleanly_when_tunnel_is_lost` fail (it killed `ssh` 300 ms after the reverse proxy listened, before readiness, so `--no-reconnect` exited 1). Keep the grace; widen scope to that test and raise its sleep to 1500 ms with a comment pointing at the grace.
+`src/net.rs:116-226` (`encode_connect_request`, `reply_error`, `socks5_connect`, `invalid_data`) duplicates the engine's public `upstream::socks5` code; the engine's `encode_connect_request` is byte-identical, and its `handshake(stream, None, request)` sends the same greeting, rejects a refused method with `PermissionDenied`, maps reply codes to the same error kinds, and consumes the bound address. Only error *text* for malformed replies changes (the engine prefixes `SOCKS5 upstream:`); the tests assert kinds and wire bytes. The tunnel-state checks, `not_connected`, `timed_out`, and `redacted_upstream` are ssh-specific and stay.
 
 ## Scope
-- In: `src/ssh.rs`, `DOX.md` (SSH tunnel supervisor Feature Map line only), `docs/USER-GUIDE-ADVANCED.md` (the **Backoff.** paragraph only), `tests/reverse_proxy.rs` (the readiness sleep in `reverse_only_mode_exits_cleanly_when_tunnel_is_lost` only; user-approved 2026-11-28)
-- Out: `src/lib.rs`, `src/net.rs`, `src/reverse.rs`, `Cargo.toml`, `Cargo.lock`, every other file under `tests/`
+- In: `src/net.rs`
+- Out: every other file
 
 ## Sub-tasks
-1. [done] Replace the `#[cfg(unix)] async fn request_terminate` (system `kill`) with a synchronous `#[cfg(unix)] fn request_terminate(child: &Child) -> bool`: `child.id()` → `libc::pid_t::try_from` → `unsafe { libc::kill(pid, libc::SIGTERM) == 0 }` with a `// SAFETY:` comment; make the `#[cfg(not(unix))]` variant synchronous too; drop the `.await` in `terminate`; update the doc comment (no longer "avoids a libc dependency") — done when: `sed -n '1,/^#\[cfg(test)\]/p' src/ssh.rs | grep -c 'Command::new("kill")'` prints `0` (the test helpers `kill_hard`/`is_alive` keep their `std::process::Command::new("kill")`) and `cargo test --locked --lib ssh::tests::process` passes (covers `shutdown_sends_sigterm_and_reaps_child` and `escalates_to_kill_when_sigterm_is_ignored`).
-2. [done] Add `#[cfg(target_os = "linux")]` parent-death guarding to the `ssh` command in `run_attempt`: build the `Command` into a `let mut command`, then apply a `guard_parent_death(&mut command)` helper that copies `orphan.rs:14-53` (record `getpid()` before spawning; in `pre_exec`, `prctl(PR_SET_PDEATHSIG, SIGTERM)` then fail with `ESRCH` if `getppid()` differs), with `// SAFETY:` comments; it is a no-op on other targets. Keep `kill_on_drop(true)` — done when: `cargo clippy --all-targets --locked -- -D warnings` and `cargo test --locked` pass on macOS, and the manual Linux check passes.
-3. [done] Add `fn jittered(delay: Duration) -> Duration` returning `delay.mul_f64(0.8 + 0.4 * frac)`, where `frac` in `[0, 1]` comes from `std::collections::hash_map::RandomState::new().hash_one(std::time::SystemTime::now())` (no new dependency). In the reconnect loop, compute `let wait = jittered(delay);` once, and use `wait` in both the `reconnecting in ...` log line and `tokio::time::sleep`. Add unit test `jitter_stays_within_twenty_percent`: 200 calls with 10 s all fall in `[8 s, 12 s]`, and they are not all equal — done when: `cargo test --locked --lib jitter` passes and `backoff_doubles_and_caps` still passes unchanged.
-4. [done] In `run_attempt`, after `wait_for_socks(addr)` wins and before `state.send_replace(TunnelState::Ready(addr))`, add a `biased` `tokio::select!` over `stop.cancelled()` (terminate, return `Attempt::Stopped`), `child.wait()` (return `dropped(exit_reason(status), false)`), and `tokio::time::sleep(settle)`, where `settle` is `Duration::ZERO` without reverse forwards and the new `const REVERSE_READY_GRACE: Duration = Duration::from_secs(1)` with them. Comment why (the reused-port and late `-R` rejection cases). Add a `process` test: a mock `ssh` that exits 0.3 s after start while the test's `socks_listener()` answers, with one reverse forward configured, never publishes `TunnelState::Ready` before the first `Disconnected`/reconnect — done when: the new test passes and `ready_only_after_socks_listener_answers` still passes.
-5. [done] Docs pass: in `DOX.md`'s **SSH tunnel supervisor** Feature Map line, mention the Linux parent-death signal, `libc::kill` `SIGTERM`, jittered backoff, and the post-ready liveness check; in `docs/USER-GUIDE-ADVANCED.md`'s **Backoff.** paragraph, add that each wait is randomized by ±20% so many instances do not retry in lockstep — done when: `grep -c 'PDEATHSIG\|parent-death' DOX.md` and `grep -c '20%' docs/USER-GUIDE-ADVANCED.md` each print at least `1`.
+1. [done] Add `use rusty_conduit_engine::upstream::socks5;` to the imports of `src/net.rs`. In `Socks5UpstreamDialer::connect`, replace the two statements from `let request = encode_connect_request(&host, port)?;` through `.map_err(|_| timed_out(&host, port, timeout))??;` with exactly: (block 1 below) — done when: `cargo build --locked` succeeds.
+   Block 1:
+   ```rust
+   let request = socks5::encode_connect_request(&host, port)?;
+   let stream = tokio::time::timeout(timeout, async {
+       let mut stream = TcpStream::connect(proxy).await?;
+       stream.set_nodelay(true)?;
+       socks5::handshake(&mut stream, None, &request).await?;
+       Ok::<_, io::Error>(stream)
+   })
+   .await
+   .map_err(|_| timed_out(&host, port, timeout))??;
+   ```
+2. [done] Delete the now-unused functions `encode_connect_request`, `reply_error`, `socks5_connect`, `invalid_data` (and `strip_brackets` plus the `SOCKS_VERSION` / `METHOD_NO_AUTH` / `CMD_CONNECT` / `ATYP_*` constants if nothing else uses them — clippy and the compiler name them). If a test in `mod tests` calls `encode_connect_request` directly, add `use rusty_conduit_engine::upstream::socks5::encode_connect_request;` inside `mod tests` instead of changing the test — done when: `cargo clippy --all-targets --locked -- -D warnings` passes and `grep -c 'fn socks5_connect\|fn reply_error\|fn encode_connect_request' src/net.rs` prints `0`.
+3. [done] Run the module's tests — done when: `cargo test --locked --lib net::tests` passes with the same 9 tests as before (`dials_ipv4_literal_with_atyp_1` … `rejects_unencodable_hosts`).
 
 ## Verify
 ```sh
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
-python3 scripts/check-pure-rust-crypto.py
-test "$(sed -n '1,/^#\[cfg(test)\]/p' src/ssh.rs | grep -c 'Command::new("kill")')" = 0
-git diff --exit-code -- Cargo.toml Cargo.lock src/lib.rs src/net.rs src/reverse.rs tests ':(exclude)tests/reverse_proxy.rs'
+test "$(grep -c 'fn socks5_connect\|fn reply_error\|fn encode_connect_request' src/net.rs)" = 0
+git diff --exit-code -- src/lib.rs src/ssh.rs src/reverse.rs src/config.rs tests Cargo.toml Cargo.lock
 ```
-- manual (planner, needs Docker): `docker run --rm -v "$PWD":/src -w /src rust:1-bookworm sh -c 'apt-get update -qq && apt-get install -y -qq openssh-client >/dev/null && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked'` exits 0, which compiles and runs the Linux-only path.
 
 ## Escalate when
-- Docker is unavailable for the manual Linux check → set Status: needs-human — reason: ask the user to start Docker Desktop or accept CI-only Linux verification.
-- A `process` test becomes flaky (passes and fails across 3 runs) → stop, set Status: needs-human — reason: name the test and paste both outcomes.
-- The settle step changes the timing an existing test asserts → stop, set Status: needs-human — reason: name the test.
+- A `net::tests` test fails (an error kind or wire byte differs) → stop, set Status: needs-human — reason: name the test and paste the assertion; do not edit the test.
+- `socks5::handshake` or `socks5::encode_connect_request` has a different signature than Context says → stop, set Status: needs-human — reason: paste `grep -n 'pub fn encode_connect_request\|pub async fn handshake' -A6 ~/.cargo/git/checkouts/rusty-conduit-engine-*/05485a4/src/upstream/socks5.rs`.
 
 ## Log
 - (append-only, one line per event)
-- planner: scoped the `Command::new("kill")` check to non-test code — the test helpers at src/ssh.rs:927/935 legitimately use it, so the whole-file count could never reach 0
-- planner begins phase-0003 (solo, planner-owned)
-- sub-task 1: `request_terminate` is now synchronous and sends `SIGTERM` with `libc::kill`; `terminate` drops the `.await`
-- sub-task 2: `guard_parent_death` + `set_parent_death_signal` (copied from conduit-openssh orphan.rs) applied to the `ssh` command on Linux; no-op elsewhere; `kill_on_drop(true)` kept
-- sub-task 3: `jittered()` with `RECONNECT_JITTER = 0.2`; reconnect log and sleep both use the jittered wait (log rounded to ms); `next_delay` unchanged
-- sub-task 4: `REVERSE_READY_GRACE = 1s` settle select before `TunnelState::Ready`; new test `reverse_tunnel_that_exits_within_grace_is_never_ready` (mock gains `with_body`)
-- escalation hit: settle broke `reverse_only_mode_exits_cleanly_when_tunnel_is_lost` (exit 1 vs 0) on macOS and Linux; asked the user; answer recorded in Context; fixed the test's sleep (300 → 1500 ms)
-- sub-task 5: DOX Feature Map line and USER-GUIDE-ADVANCED Backoff paragraph updated
-- phase-0003 verified and closed (macOS and Linux)
+
+- planner accepted phase-0003 (executed by the fallback, opencode Ornith): connect body matches Block 1; own framing deleted; the executor moved the test-only `ATYP_*` constants and two imports into `mod tests` (reasonable: tests unchanged); Verify re-run (9 net tests, 177 total, clippy clean)
 
 ## Evidence
 - (append-only: command → observed result)
-- `cargo test --locked --lib jitter` → 1 passed; `cargo test --locked --lib backoff_doubles_and_caps` → 1 passed (unchanged)
-- `cargo test --locked --lib ssh::tests::process` ×3 → 10 passed each run (incl. new `reverse_tunnel_that_exits_within_grace_is_never_ready`, `ready_only_after_socks_listener_answers`, `shutdown_sends_sigterm_and_reaps_child`, `escalates_to_kill_when_sigterm_is_ignored`)
-- first Linux run: `reverse_only_mode_exits_cleanly_when_tunnel_is_lost` FAILED (ExitCode 1 vs 0), reproduced on macOS → escalated; after the approved test fix `cargo test --locked --test reverse_proxy` ×3 → 11 passed each
-- `cargo fmt --check` → exit 0; `cargo clippy --all-targets --locked -- -D warnings` → exit 0; `cargo test --locked` → 185 passed, 0 failed; `python3 scripts/check-pure-rust-crypto.py` → PURE_RUST_CRYPTO_OK
-- non-test `Command::new("kill")` count → 0; `git diff --exit-code -- Cargo.toml Cargo.lock src/lib.rs src/net.rs src/reverse.rs tests ':(exclude)tests/reverse_proxy.rs'` → exit 0
-- `grep -c 'PDEATHSIG\|parent-death' DOX.md` → 1; `grep -c '20%' docs/USER-GUIDE-ADVANCED.md` → 1
-- manual Linux: rust:1-bookworm + openssh-client + clippy: `cargo clippy --all-targets --locked -- -D warnings && cargo test --locked` → exit 0, 185 passed, 0 failed
+- Sub-1: edited src/net.rs (added `use rusty_conduit_engine::upstream::socks5;`, replaced connect body with Block 1) → `cargo build --locked` → Finished dev profile (exit 0)
+- Sub-2: deleted encode_connect_request/reply_error/socks5_connect/invalid_data/strip_brackets + SOCKS_VERSION/METHOD_NO_AUTH/CMD_CONNECT constants; moved ATYP_* + test-only imports (Ipv6Addr, AsyncReadExt, AsyncWriteExt) into mod tests → `cargo clippy --all-targets --locked -- -D warnings` → Finished dev profile (exit 0); `grep -c 'fn socks5_connect\|fn reply_error\|fn encode_connect_request' src/net.rs` → 0
+- Sub-3: `cargo test --locked --lib net::tests` → running 9 tests ... test result: ok. 9 passed; 0 failed
+- Verify: `cargo fmt --check` → FMT_OK; `cargo clippy --all-targets --locked -- -D warnings` → Finished; `cargo test --locked` → 117 lib tests passed (all suites ok); grep → 0; `git diff --exit-code -- src/lib.rs src/ssh.rs src/reverse.rs src/config.rs tests Cargo.toml Cargo.lock` → DIFF_CLEAN (no changes to protected files)

@@ -70,12 +70,14 @@ pub struct ReverseProxy {
 
 impl ReverseProxy {
     /// Bind and start serving, or return `Ok(None)` when no reverse port is configured.
-    /// Proxy-generated HTTP errors render with `error_page`.
+    /// Proxy-generated HTTP errors render with `error_page`. `mitm` is the MITM state built
+    /// once at startup and shared with the forward engines (`None` when MITM is off).
     ///
     /// Call this before starting `ssh`, so [`Self::forwards`] can be passed as `-R` arguments.
     /// An `Err` is a `FATAL` startup failure.
     pub async fn start(
         cfg: &Config,
+        mitm: Option<&MitmState>,
         access: &AccessLogger,
         logger: &Logger,
         error_page: &ErrorPageTemplate,
@@ -88,21 +90,10 @@ impl ReverseProxy {
         let routing = reverse_routing(cfg)
             .map_err(|e| format!("reverse proxy routing setup failed: {e}"))?
             .shared();
-        let mitm = MitmState::from_options(&cfg.mitm_options())
-            .map_err(|e| format!("reverse proxy MITM setup failed: {e}"))?;
-        if let Some(m) = &mitm {
-            m.cache.set_logger(logger.clone());
-        }
 
         let access = access.clone().with_direction(ProxyDirection::Reverse);
-        let (http, socks) = build_engines_with(
-            cfg,
-            mitm.as_ref(),
-            &access,
-            logger,
-            routing,
-            error_page.clone(),
-        );
+        let (http, socks) =
+            build_engines_with(cfg, mitm, &access, logger, routing, error_page.clone());
         let handlers: Arc<dyn ProtocolHandlers> = Arc::new(EngineHandlers::new(http, socks));
         let server = Server::bind(reverse_listen_plan(cfg), handlers, logger.clone())
             .await
@@ -125,9 +116,7 @@ impl ReverseProxy {
         }
 
         let token = server.shutdown_token();
-        let reaper = mitm
-            .as_ref()
-            .map(|m| m.cache.spawn_reaper(token.clone(), logger.clone()));
+        let reaper = mitm.map(|m| m.cache.spawn_reaper(token.clone(), logger.clone()));
         let run = tokio::spawn(server.run());
         Ok(Some(Self {
             forwards,
