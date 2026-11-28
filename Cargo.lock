@@ -1285,7 +1285,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 [[package]]
 name = "rusty-conduit-engine"
 version = "0.6.0"
-source = "git+https://github.com/jpbaking/rusty-conduit-engine?rev=05485a4c0fdd5315e4e6954a199a55d34cd17bc1#05485a4c0fdd5315e4e6954a199a55d34cd17bc1"
+source = "git+https://github.com/jpbaking/rusty-conduit-engine?rev=c2f1f8bee08b3ee70ff144d10c3119d59c7b418b#c2f1f8bee08b3ee70ff144d10c3119d59c7b418b"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",
