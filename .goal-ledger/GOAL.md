@@ -25,13 +25,13 @@
 
 ## Phases
 - [done] phase-0001 — macOS watchdog and kill-the-parent test
-- [todo] phase-0002 — Windows Job Object, compile-checked from macOS
+- [ongoing] phase-0002 — Windows Job Object, compile-checked from macOS
 - [todo] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: phase-0001 done
+- Current position: phase-0002 ongoing
 - Next role: planner
-- Next action: begin phase-0002
+- Next action: continue phase-0002 sub-task 1
 - Last verified evidence: phase-0001 Verify passed on macOS and in the Linux container (2026-11-30)
 - Blockers: none
 
@@ -46,3 +46,4 @@
 - 2026-11-30: user approved the plan, the goal branch, and the mingw-w64 install (Gates A–C)
 - began phase-0001 (planner)
 - closed phase-0001 (macOS watchdog; test passes on macOS and Linux, fails without the guard)
+- began phase-0002 (planner)

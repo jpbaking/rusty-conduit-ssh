@@ -1,6 +1,6 @@
 # phase-0002 — Windows Job Object, compile-checked from macOS
 
-- Status: todo
+- Status: ongoing
 - Owner: planner
 - Depends on: phase-0001
 - Goal: On Windows, `rusty-conduit-ssh` puts itself in a kill-on-close Job Object at startup, so every child it starts dies with it; the code and its test compile for Windows from macOS.
@@ -40,7 +40,7 @@ python3 scripts/check-pure-rust-crypto.py
 - `windows-sys 0.61` lacks one of the named items → stop, set Status: needs-human — reason: the missing item.
 
 ## Log
-- (append-only, one line per event)
+- began phase (planner)
 
 ## Evidence
 - (append-only: command → observed result)
