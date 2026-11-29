@@ -491,6 +491,8 @@ pub fn cmd_validate(mut cli: CliInput, out: &mut dyn Write, err: &mut dyn Write)
 /// Full CLI entrypoint: parse args/env (help/version/usage errors exit inside `clap`),
 /// load and validate config, then run on a multi-threaded Tokio runtime.
 pub fn main_entry() -> ExitCode {
+    #[cfg(windows)]
+    let job = parent_death::kill_children_on_exit();
     let cli = CliInput::parse();
     if matches!(cli.args.command, Some(Command::Validate { .. })) {
         return ExitCode::from(cmd_validate(
@@ -509,6 +511,13 @@ pub fn main_entry() -> ExitCode {
         }
     };
     let logger = Logger::stderr(cfg.log_level);
+    #[cfg(windows)]
+    if let Err(e) = job {
+        logger.error(format!(
+            "could not create the Job Object that stops ssh with this process; \
+             ssh may outlive a killed proxy: {e}"
+        ));
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

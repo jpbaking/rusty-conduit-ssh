@@ -604,7 +604,6 @@ fn request_terminate(_child: &Child) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::logging::LogLevel;
     use std::net::Ipv4Addr;
 
     fn base_config() -> SshTunnelConfig {
@@ -831,6 +830,7 @@ mod tests {
     #[cfg(unix)]
     mod process {
         use super::*;
+        use crate::logging::LogLevel;
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
         use std::path::Path;

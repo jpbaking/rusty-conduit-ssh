@@ -3,9 +3,51 @@
 //!
 //! - Linux: `PR_SET_PDEATHSIG(SIGTERM)` in the child.
 //! - macOS: a forked watchdog process stops `ssh` when the parent exits.
+//! - Windows: the process puts itself in a kill-on-close Job Object at startup
+//!   ([`kill_children_on_exit`]); `ssh` joins it when spawned.
 //! - Elsewhere: nothing yet. `kill_on_drop` still covers orderly exits on every platform.
 
 use tokio::process::Command;
+
+/// Puts this process in a new Job Object that Windows kills as a whole when its last handle
+/// closes. Every child started afterwards joins the job, so it dies with this process however
+/// the process ends. Call once, before any child is spawned, and only from the binary.
+#[cfg(windows)]
+pub(crate) fn kill_children_on_exit() -> std::io::Result<()> {
+    use std::{io, mem, ptr};
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    // SAFETY: null attributes and name are allowed; `info` outlives the call that reads it,
+    // and its size is passed with it; `job` is a valid handle until it is closed.
+    unsafe {
+        let job = CreateJobObjectW(ptr::null(), ptr::null());
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let assigned = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            ptr::from_ref(&info).cast(),
+            mem::size_of_val(&info) as u32,
+        ) != 0
+            && AssignProcessToJobObject(job, GetCurrentProcess()) != 0;
+        if !assigned {
+            let error = io::Error::last_os_error();
+            CloseHandle(job);
+            return Err(error);
+        }
+        // `job` is never closed: the job must live exactly as long as this process.
+    }
+    Ok(())
+}
 
 /// Arms the guard for an `ssh` command before it is spawned.
 pub(crate) fn guard(command: &mut Command) {

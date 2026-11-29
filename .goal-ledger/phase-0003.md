@@ -22,7 +22,23 @@
 2. [todo] Run `cargo clippy --all-targets --locked -- -D warnings` — done when: it exits 0.
 3. [todo] Run `cargo test --locked` — done when: it exits 0.
 4. [todo] Run `cargo test --locked --test parent_death` five times in a row — done when: all five exit 0.
-5. [todo] Manual check: start the binary as in the test, find its `ssh` child in Task Manager (or `Get-CimInstance Win32_Process -Filter "ParentProcessId=<pid>"`), end the parent with `Stop-Process -Force`, and confirm the child is gone within 10 s — done when: the observation is recorded in `## Evidence`.
+5. [todo] Manual check in PowerShell, after sub-task 3 built `target\debug\rusty-conduit-ssh.exe`: run the block below and paste its whole output into `## Evidence` — done when: the first listing shows a `cmd.exe` child and the final listing prints nothing.
+   ```powershell
+   $d = New-Item -ItemType Directory -Force "$env:TEMP\rcs-manual"
+   @'
+   @echo off
+   if "%~1"=="-G" exit /b 0
+   :loop
+   ping -n 2 127.0.0.1 >nul
+   goto loop
+   '@ | Set-Content -Encoding ascii "$d\ssh.cmd"
+   $p = Start-Process -PassThru -WindowStyle Hidden target\debug\rusty-conduit-ssh.exe -ArgumentList "--ssh-bin","$d\ssh.cmd","--http-port","18080","--socks-port","0","user@tunnel.test"
+   Start-Sleep 3
+   Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" | Select-Object ProcessId,Name
+   Stop-Process -Id $p.Id -Force
+   Start-Sleep 5
+   Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object CommandLine -like "*rcs-manual*" | Select-Object ProcessId,CommandLine
+   ```
 
 ## Verify
 ```sh
