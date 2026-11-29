@@ -35,6 +35,10 @@ thiserror = "2"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+# Job Object that kills `ssh` with the process (`src/parent_death.rs`).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [dev-dependencies]
 # Shared unit-test fixtures (test CA, echo/origin servers, TLS client, log capture).
 rusty-conduit-engine = { git = "https://github.com/jpbaking/rusty-conduit-engine", tag = "v0.8.0", default-features = false, features = ["cli-support", "test-support"] }
