@@ -1,49 +1,46 @@
-# GOAL — Adopt rusty-conduit-engine v0.8.0
+# GOAL — Parent-death watchdogs for ssh children on macOS and Windows (F-01)
 
 ## Goal
-- Goal ID: 20261129-adopt-engine-v0-8-0
-- Outcome: rusty-conduit-ssh builds on rusty-conduit-engine `v0.8.0` (tag), adopting the shared CLI flags (`shared_cli_flags!` with `reverse_proxy = true`), the engine `ReverseProxy` behind `src/reverse.rs`, the engine `ReverseForward`, and default-then-assign construction of the now `#[non_exhaustive]` engine option structs, with no user-visible change.
-- Done when: the Full verification command exits 0; `Cargo.toml` pins `tag = "v0.8.0"` and no file names `v0.7.0` as the engine tag; the three CLIs' `--help` outputs stay byte-identical to the saved `main` outputs; every phase `## Verify` passes.
-- Goal status: completed
+- Goal ID: 20261130-parent-death-watchdogs
+- Outcome: On macOS and Windows, the `ssh` child of `rusty-conduit-ssh` exits when its parent is killed (`SIGKILL`, crash, OOM, or Task Manager "End task"), as it already does on Linux, so a restart never fails on `-R` ports held by an orphaned `ssh`.
+- Done when: `tests/parent_death.rs` passes on macOS, Linux, and Windows (it kills the real `rusty-conduit-ssh` binary hard and asserts the mock `ssh` child is gone within 10 s), `cargo clippy --target x86_64-pc-windows-gnu` is clean, and the Full verification command passes on macOS.
+- Goal status: approved
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0002
+- Last completed phase: none
 
 ## Execution
 - Execution mode: delegated
-- Planner tier: Claude Code (Fable 5)
-- Executor tier: opencode Ornith apex (`remote-lm/ornith-1.5-35b-a3b-apex-mtp`) via the herdr-subagent skill
-- Full verification: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked && python3 scripts/check-pure-rust-crypto.py
+- Planner tier: Claude Fable 5 on the macOS development machine (plans, writes phases 1–2, reviews, accepts)
+- Executor tier: an agent on a Windows host, chosen by the user (runs phase-0003 only)
+- Full verification: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo clippy --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings && cargo test --locked && python3 scripts/check-pure-rust-crypto.py
 
 ## Git
 - Repository: yes
 - Strategy: isolated-branch
 - Starting branch: main
-- Work branch: goal/20261129-adopt-engine-v0-8-0
-- Baseline commit: 4aaf2eae461a8a8cbe808d8349fb77fbc962dffa
-- Starting upstream at start: origin/main@4aaf2eae461a8a8cbe808d8349fb77fbc962dffa
+- Work branch: goal/20261130-parent-death-watchdogs
+- Baseline commit: 283c068e3a6d8cf63033bf37bf6d207441729068
+- Starting upstream at start: origin/main@283c068e3a6d8cf63033bf37bf6d207441729068
 - Work upstream at start: none
 
 ## Phases
-- [done] phase-0001 — Adopt engine v0.8.0
-- [done] phase-0002 — Help-output and workspace consistency check
+- [todo] phase-0001 — macOS watchdog and kill-the-parent test
+- [todo] phase-0002 — Windows Job Object, compile-checked from macOS
+- [todo] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: completed
+- Current position: approved; goal branch created
 - Next role: planner
-- Next action: none
-- Last verified evidence: Gate D Full verification exit 0 (179 tests passed); workspace check OK
+- Next action: begin phase-0001
+- Last verified evidence: none
 - Blockers: none
 
 ## Review
-- Reviewed by: planner, Claude Code (Fable 5), 2026-11-29
-- Verification result: pass — Full verification exit 0 (179 tests passed, 0 failed); help outputs byte-identical to main (CLIs) / About view names v0.8.0 (GUI); scripts/check-workspace.py OK
-- Diff reviewed: baseline..HEAD read in full: the saved consumer patch exactly (git apply -R --check), engine pin(s), engine-only Cargo.lock entry, the doc edits named in phase-0001 (GUI: plus the rebuilt src-tauri/ui/dist); all within phase-0001 Scope: In
-- Findings: none open (plan defects found and fixed during execution: the Verify grep matched the ledger itself; a lock-edge re-resolution in rusty-conduit-switch was restored)
+- Reviewed by: none
+- Verification result: none
+- Diff reviewed: none
+- Findings: none
 
 ## Log
-- created ledger with 2 phases from the engine goal's consumer patch (/tmp/rce-v080-consumer-patches/rusty-conduit-ssh.patch); plan approved by the user 2026-11-29 ("start the consumer goals: yes please" after the engine v0.8.0 release)
-- planner fixed the phase-0001 Verify grep to exclude .goal-ledger (found by the rusty-conduit goal); execution started; phase-0001 delegated to opencode Ornith (herdr sub-adopt)
-- phase-0001 done: port applied (src/config.rs, src/lib.rs, src/reverse.rs, src/ssh.rs); Cargo.toml tag v0.7.0->v0.8.0 (2 lines); Cargo.lock engine-only refresh; DOX.md tag + reverse-proxy docs updated; ## Verify all pass (fmt, clippy, 179 tests, crypto, grep, Cargo.toml count)
-- phase-0001 accepted by planner; phase-0002 begun, help outputs identical
-- Gate D passed (planner); goal awaiting user acceptance
-- 2026-11-29 user accepted the result and chose a squash merge into main and a push; ledger completed
+- created ledger with 3 phases; the GUI's share of F-01 and all of F-02 belong to a separate ledger in rusty-conduit-gui
+- 2026-11-30: user approved the plan, the goal branch, and the mingw-w64 install (Gates A–C)

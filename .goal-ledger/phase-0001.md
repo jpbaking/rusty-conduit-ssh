@@ -1,26 +1,29 @@
-# phase-0001 — Adopt engine v0.8.0
+# phase-0001 — macOS watchdog and kill-the-parent test
 
-- Status: done
-- Owner: executor
+- Status: todo
+- Owner: planner
 - Depends on: none
-- Goal: build on rusty-conduit-engine `v0.8.0` by applying the already-verified port, pinning the tag, refreshing `Cargo.lock`, and updating the docs that name the engine tag.
-- Done when: every sub-task check passes and `## Verify` exits 0.
-- Pattern to follow: `/tmp/rce-v080-consumer-patches/rusty-conduit-ssh.patch` (the exact port; apply it, do not rewrite it).
+- Goal: On macOS, a forked watchdog kills `ssh` when `rusty-conduit-ssh` dies; a Unix integration test proves it on macOS and Linux.
+- Done when: `cargo test --locked --test parent_death` passes on macOS and in the Linux container, and the rest of `## Verify` passes.
+- Pattern to follow: `src/ssh.rs:604-634` (the Linux `guard_parent_death` / `set_parent_death_signal` pre-exec hook)
 
 ## Context
-The engine planner ported this repository in a scratch worktree against the `v0.8.0` engine and saved the diff as `/tmp/rce-v080-consumer-patches/rusty-conduit-ssh.patch`; with it this repository's gate passed (engine goal 20261129-engine-v0-8-0, phase-0006). `v0.8.0` is tagged and pushed on GitHub, so `cargo update` can fetch it. Do not change any code beyond the patch: if something does not compile or a test fails, escalate.
+- macOS has no parent-death signal, so a user-space watchdog is needed. Decision: no new binary and no re-exec. Inside the existing `pre_exec` hook, the child forks once more. The grandchild becomes the watchdog, and the child goes on to exec `ssh`. So `ssh` stays the direct child of `rusty-conduit-ssh`, and `terminate`, `kill_on_drop`, and exit statuses are unchanged.
+- The watchdog runs between fork and exec of a multithreaded process, so it may only make async-signal-safe calls and must never allocate or return. Its first act must be closing every fd >= 3: std's exec-error pipe is among them, and the parent's `spawn()` blocks until every copy of that pipe's write end is closed. Then: `setsid()`, `/dev/null` on fds 0–2, a `kqueue` with `EVFILT_PROC`/`NOTE_EXIT` on the original parent PID and on `getppid()` (the soon-to-be `ssh`). If the parent exits, or its registration fails with `ESRCH`, send `SIGTERM` to `ssh`, wait up to 3 s (`TERMINATE_GRACE`) for its exit, then `SIGKILL`, then `_exit(0)`. If `ssh` exits first, `_exit(0)`.
+- Known limit: the watchdog is a forked copy and keeps the name `rusty-conduit-ssh`, so `pkill -9 rusty-conduit-ssh` kills both and orphans `ssh`. Document this; it is out of scope.
+- Linux behavior stays exactly as it is (`PR_SET_PDEATHSIG`); its code only moves to the new module.
 
 ## Scope
-- In: the files the patch touches, `Cargo.toml` (the engine `tag` values only), `Cargo.lock`, `DOX.md`
-- Out: every other file; never edit tests to make them pass; never run `cargo fmt` in rusty-conduit-gui
+- In: `src/parent_death.rs` (new), `src/ssh.rs` (remove the moved Linux code, call the new module), `src/lib.rs` (module declaration), `tests/parent_death.rs` (new), `DOX.md` (Feature Map), `docs/USER-GUIDE-ADVANCED.md` (one note where `ssh` reconnect and stop behavior is described)
+- Out: `tests/common/mod.rs` beyond reusing it, the engine repository, `Cargo.toml` (libc is already a Unix dependency), Windows code (phase-0002)
 
 ## Sub-tasks
-1. [done] Apply the port: `git apply /tmp/rce-v080-consumer-patches/rusty-conduit-ssh.patch`. — done when: the command exits 0 and `git status --short` lists the patch's files as modified.
-2. [done] In `Cargo.toml`, change every `tag = "v0.7.0"` on a `rusty-conduit-engine` line to `tag = "v0.8.0"` (2 lines). — done when: `grep -c 'tag = "v0.8.0"' Cargo.toml` prints 2 and `grep -c 'v0.7.0' Cargo.toml` prints 0.
-3. [done] Refresh the lock: `cargo update -p rusty-conduit-engine`. — done when: `grep -A2 'name = "rusty-conduit-engine"' Cargo.lock | grep -q 'version = "0.8.0"'` exits 0 and `git diff Cargo.lock` changes only the `rusty-conduit-engine` package entry (escalate if any other package changes).
-4. [done] In `DOX.md`, replace the exact text «(tag `v0.7.0`)» with «(tag `v0.8.0`)» (the old text occurs exactly once; copy the new text between the «» marks exactly). — done when: `grep -cF 'v0.8.0' DOX.md` prints at least 1 and the old text no longer occurs.
-5. [done] In `DOX.md`, replace the exact text «second engine server on an ephemeral loopback port, published on the SSH target, egressing directly with its own filter, MITM state, and connection cap. Start: `src/reverse.rs`. Files: `src/ssh.rs` (`ReverseForward`)» with «the engine's `rusty_conduit_engine::reverse::ReverseProxy` (a second engine server on an ephemeral loopback port, published on the SSH target, egressing directly with its own filter, MITM state, and connection cap); `src/reverse.rs` maps `Config` onto `ReverseProxyOptions` and builds the engines for it. Start: `src/reverse.rs`. Files: `src/ssh.rs` (`ReverseForward`, re-exported from the engine)» (the old text occurs exactly once; copy the new text between the «» marks exactly). — done when: `grep -cF 'ReverseProxyOptions' DOX.md` prints at least 1 and the old text no longer occurs.
-6. [done] Run every command in `## Verify`. — done when: all exit 0.
+1. [todo] Create `src/parent_death.rs` with `pub(crate) fn guard(command: &mut tokio::process::Command)`; move the Linux hook from `src/ssh.rs` there unchanged; make `run_attempt` call `parent_death::guard` — done when: `grep -n "PR_SET_PDEATHSIG" src/ssh.rs` prints nothing and `cargo test --locked --lib` passes.
+2. [todo] Add the macOS watchdog described in Context under `#[cfg(target_os = "macos")]`, with a check that `getppid()` equals the expected parent before forking (as the Linux hook does) — done when: `cargo clippy --all-targets --locked -- -D warnings` passes on macOS.
+3. [todo] Add `tests/parent_death.rs` (`#![cfg(unix)]`): start `env!("CARGO_BIN_EXE_rusty-conduit-ssh")` with a `common::MockSsh` as `--ssh-bin`, a free `--http-port`, `--socks-port 0`, and a target; wait for the mock's first PID; `SIGKILL` the binary; assert the mock PID is dead within 10 s — done when: `cargo test --locked --test parent_death` passes 5 runs in a row on macOS.
+4. [todo] Show the test fails without the watchdog: temporarily make the macOS `guard` a no-op, run the test, restore — done when: the no-op run fails, the restored run passes, and `git diff --stat src/parent_death.rs` matches the restored state.
+5. [todo] Run the new test on Linux in Docker (command in `## Verify`) — done when: it exits 0.
+6. [todo] Update the `SSH tunnel supervisor` entry in `DOX.md` (Linux `PR_SET_PDEATHSIG`, macOS forked watchdog, Start file `src/parent_death.rs`) and add the note and `pkill` limitation to `docs/USER-GUIDE-ADVANCED.md` — done when: both files mention `parent_death.rs` or the watchdog, and the DOX closeout is done.
 
 ## Verify
 ```sh
@@ -28,33 +31,17 @@ cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 python3 scripts/check-pure-rust-crypto.py
-! git grep -n 'tag = "v0.7.0"' -- ':!.goal-ledger'
-test "$(grep -c 'tag = "v0.8.0"' Cargo.toml)" -eq 2
+for i in 1 2 3 4 5; do cargo test --locked --test parent_death || exit 1; done
+docker run --rm -v "$(cd .. && pwd)":/ws -w /ws/rusty-conduit-ssh -e CARGO_TARGET_DIR=/tmp/target rust:1-bookworm sh -c 'cargo test --locked --test parent_death'
 ```
 
 ## Escalate when
-- `git apply` fails, or the build or a test fails after applying the patch → stop, set Status: needs-human — reason: the command and its full error output.
-- `cargo update -p rusty-conduit-engine` changes packages other than the engine → stop, set Status: needs-human — reason: the `git diff Cargo.lock` summary.
-- A doc text to replace is not found exactly once → stop, set Status: needs-human — reason: the file and text.
+- The test cannot be made reliable (any failure in 5 runs) → stop, set Status: needs-human — reason: the flaky output and the timing involved.
+- `spawn()` latency grows noticeably because the fd-closing loop is long at the raised `RLIMIT_NOFILE` → stop, set Status: needs-human — reason: the measured spawn time and limit.
+- The Linux container run fails on code this phase did not change → stop, set Status: needs-human — reason: the failing output.
 
 ## Log
-- sub-task 1 done: applied /tmp/rce-v080-consumer-patches/rusty-conduit-ssh.patch (git apply exit 0); git status --short lists src/config.rs, src/lib.rs, src/reverse.rs, src/ssh.rs as modified
-- sub-task 2 done: Cargo.toml both rusty-conduit-engine tags v0.7.0 -> v0.8.0 (lines 20, 40); grep -c 'tag = "v0.8.0"' = 2, grep -c 'v0.7.0' = 0
-- sub-task 3 done: cargo update -p rusty-conduit-engine removed v0.7.0 (#e7a3ad18) / added v0.8.0 (#702643df); git diff Cargo.lock changes only the engine package entry
-- sub-task 4 done: DOX.md line 220 (tag `v0.7.0`) -> (tag `v0.8.0`); grep -cF 'v0.8.0' = 1, old v0.7.0 = 0
-- sub-task 5 done: DOX.md line 255 reverse-proxy doc replaced with ReverseProxy/ReverseProxyOptions text; grep -cF 'ReverseProxyOptions' = 1, old text = 0
-- sub-task 6 done: all ## Verify commands exit 0 (fmt --check, clippy --all-targets --locked -- -D warnings, cargo test --locked = 179 passed 0 failed, crypto PURE_RUST_CRYPTO_OK, ! git grep v0.7.0 excluding .goal-ledger = no matches, Cargo.toml v0.8.0 count = 2)
-- planner review 2026-11-29: accepted; diff aaa5f09..8f27334 = the saved patch exactly (git apply -R --check) + pins + engine-only lock + the two DOX edits; Verify re-run by planner: clippy clean, 179 tests passed, crypto OK, pins OK
+- (append-only, one line per event)
 
 ## Evidence
-- `git apply /tmp/rce-v080-consumer-patches/rusty-conduit-ssh.patch` → exit 0; `git status --short` → M src/config.rs, M src/lib.rs, M src/reverse.rs, M src/ssh.rs
-- `grep -c 'tag = "v0.8.0"' Cargo.toml` → 2 ; `grep -c 'v0.7.0' Cargo.toml` → 0 (exit 1 = no matches)
-- `cargo update -p rusty-conduit-engine` → Removing v0.7.0 / Adding v0.8.0, exit 0; `git diff Cargo.lock` → only `[[package]] name = "rusty-conduit-engine"` entry changed (version + source tag)
-- `grep -cF 'v0.8.0' DOX.md` → 1 ; `grep -cF 'v0.7.0' DOX.md` → 0
-- `grep -cF 'ReverseProxyOptions' DOX.md` → 1 ; old reverse-proxy text → 0
-- `cargo fmt --check` → exit 0
-- `cargo clippy --all-targets --locked -- -D warnings` → exit 0 (no warnings)
-- `cargo test --locked` → exit 0; 119 lib + 3 cli_contract + 4 filter_proxy + 7 http_proxy + 7 mitm_proxy + 4 mux_port + 2 preflight_startup + 11 reverse_proxy + 7 socks_proxy + 7 ssh_tunnel_proxy + 8 validate_cmd = 179 passed, 0 failed
-- `python3 scripts/check-pure-rust-crypto.py` → PURE_RUST_CRYPTO_OK, exit 0
-- `git grep -n 'tag = "v0.7.0"' -- ':!.goal-ledger'` → no matches (exit 1 → negated success)
-- `test "$(grep -c 'tag = "v0.8.0"' Cargo.toml)" -eq 2` → V080_EQ2_OK
+- (append-only: command → observed result)
