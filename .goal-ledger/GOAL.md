@@ -4,7 +4,7 @@
 - Goal ID: 20261130-parent-death-watchdogs
 - Outcome: On macOS and Windows, the `ssh` child of `rusty-conduit-ssh` exits when its parent is killed (`SIGKILL`, crash, OOM, or Task Manager "End task"), as it already does on Linux, so a restart never fails on `-R` ports held by an orphaned `ssh`.
 - Done when: `tests/parent_death.rs` passes on macOS, Linux, and Windows (it kills the real `rusty-conduit-ssh` binary hard and asserts the mock `ssh` child is gone within 10 s), `cargo clippy --target x86_64-pc-windows-gnu` is clean, and the Full verification command passes on macOS.
-- Goal status: awaiting-acceptance
+- Goal status: completed
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
 - Last completed phase: phase-0003
 
@@ -29,9 +29,9 @@
 - [done] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: Gate D passed; awaiting user acceptance
+- Current position: completed
 - Next role: planner
-- Next action: user accepts; then complete the ledger. The branch is pushed (PR #1), so integrate with a squash merge rather than rewriting the branch
+- Next action: none
 - Last verified evidence: Gate D Full verification on macOS passed and PR #1 CI is green on all three platforms; earlier, on Windows, clippy, `cargo test --locked`, `parent_death` ×5 and the manual `Stop-Process -Force` kill check all passed, with no code changes (2026-11-30)
 - Blockers: none
 
@@ -52,3 +52,4 @@
 - began phase-0003 (executor, Windows host)
 - closed phase-0003 (every Verify command passed on Windows; no fix-up needed)
 - planner fetched phase-0003 (cdd7c74), reviewed its Evidence against PR #1 Windows CI, ran Gate D: passed; awaiting acceptance
+- 2026-11-30: user accepted; the branch was published for handoff (PR #1), so it is kept as is and integrated with a squash merge into main
