@@ -4,7 +4,7 @@
 - Goal ID: 20261130-parent-death-watchdogs
 - Outcome: On macOS and Windows, the `ssh` child of `rusty-conduit-ssh` exits when its parent is killed (`SIGKILL`, crash, OOM, or Task Manager "End task"), as it already does on Linux, so a restart never fails on `-R` ports held by an orphaned `ssh`.
 - Done when: `tests/parent_death.rs` passes on macOS, Linux, and Windows (it kills the real `rusty-conduit-ssh` binary hard and asserts the mock `ssh` child is gone within 10 s), `cargo clippy --target x86_64-pc-windows-gnu` is clean, and the Full verification command passes on macOS.
-- Goal status: approved
+- Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
 - Last completed phase: none
 
@@ -24,14 +24,14 @@
 - Work upstream at start: none
 
 ## Phases
-- [todo] phase-0001 — macOS watchdog and kill-the-parent test
+- [ongoing] phase-0001 — macOS watchdog and kill-the-parent test
 - [todo] phase-0002 — Windows Job Object, compile-checked from macOS
 - [todo] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: approved; goal branch created
+- Current position: phase-0001 ongoing
 - Next role: planner
-- Next action: begin phase-0001
+- Next action: continue phase-0001 sub-task 1
 - Last verified evidence: none
 - Blockers: none
 
@@ -44,3 +44,4 @@
 ## Log
 - created ledger with 3 phases; the GUI's share of F-01 and all of F-02 belong to a separate ledger in rusty-conduit-gui
 - 2026-11-30: user approved the plan, the goal branch, and the mingw-w64 install (Gates A–C)
+- began phase-0001 (planner)

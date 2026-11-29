@@ -1,6 +1,6 @@
 # phase-0001 — macOS watchdog and kill-the-parent test
 
-- Status: todo
+- Status: ongoing
 - Owner: planner
 - Depends on: none
 - Goal: On macOS, a forked watchdog kills `ssh` when `rusty-conduit-ssh` dies; a Unix integration test proves it on macOS and Linux.
@@ -41,7 +41,7 @@ docker run --rm -v "$(cd .. && pwd)":/ws -w /ws/rusty-conduit-ssh -e CARGO_TARGE
 - The Linux container run fails on code this phase did not change → stop, set Status: needs-human — reason: the failing output.
 
 ## Log
-- (append-only, one line per event)
+- began phase (planner)
 
 ## Evidence
 - (append-only: command → observed result)
