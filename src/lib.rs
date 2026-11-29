@@ -9,6 +9,7 @@
 
 pub mod config;
 pub mod net;
+mod parent_death;
 pub mod reverse;
 pub mod ssh;
 #[cfg(test)]

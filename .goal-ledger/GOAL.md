@@ -6,7 +6,7 @@
 - Done when: `tests/parent_death.rs` passes on macOS, Linux, and Windows (it kills the real `rusty-conduit-ssh` binary hard and asserts the mock `ssh` child is gone within 10 s), `cargo clippy --target x86_64-pc-windows-gnu` is clean, and the Full verification command passes on macOS.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: none
+- Last completed phase: phase-0001
 
 ## Execution
 - Execution mode: delegated
@@ -24,15 +24,15 @@
 - Work upstream at start: none
 
 ## Phases
-- [ongoing] phase-0001 — macOS watchdog and kill-the-parent test
+- [done] phase-0001 — macOS watchdog and kill-the-parent test
 - [todo] phase-0002 — Windows Job Object, compile-checked from macOS
 - [todo] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: phase-0001 ongoing
+- Current position: phase-0001 done
 - Next role: planner
-- Next action: continue phase-0001 sub-task 1
-- Last verified evidence: none
+- Next action: begin phase-0002
+- Last verified evidence: phase-0001 Verify passed on macOS and in the Linux container (2026-11-30)
 - Blockers: none
 
 ## Review
@@ -45,3 +45,4 @@
 - created ledger with 3 phases; the GUI's share of F-01 and all of F-02 belong to a separate ledger in rusty-conduit-gui
 - 2026-11-30: user approved the plan, the goal branch, and the mingw-w64 install (Gates A–C)
 - began phase-0001 (planner)
+- closed phase-0001 (macOS watchdog; test passes on macOS and Linux, fails without the guard)

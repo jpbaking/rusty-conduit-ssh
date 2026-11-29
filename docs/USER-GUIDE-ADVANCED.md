@@ -296,6 +296,8 @@ To keep that state alive, OS-level TCP keepalive is enabled on each hop that rus
 
 **Shutdown.** `Ctrl+C` or `SIGTERM` stops new connections and drains active ones for up to 5 seconds. `ssh` then receives `SIGTERM` and is killed if it has not exited within 3 seconds. If the reverse proxy is enabled, it drains for up to 5 more seconds after `ssh` stops.
 
+**If the proxy is killed.** When `rusty-conduit-ssh` dies without an orderly shutdown (`kill -9`, a crash, or the out-of-memory killer), `ssh` is stopped as well, so it cannot keep holding the `-R` ports and make the next start fail. Linux does this with a kernel parent-death signal. macOS uses a small watchdog process per `ssh`, which appears as a second `rusty-conduit-ssh` process; because it shares the name, `pkill -9 rusty-conduit-ssh` kills the watchdog too and leaves `ssh` running, so stop the proxy with `SIGTERM` or kill it by PID.
+
 ---
 
 ## 5. DNS behavior

@@ -1,6 +1,6 @@
 # phase-0001 — macOS watchdog and kill-the-parent test
 
-- Status: ongoing
+- Status: done
 - Owner: planner
 - Depends on: none
 - Goal: On macOS, a forked watchdog kills `ssh` when `rusty-conduit-ssh` dies; a Unix integration test proves it on macOS and Linux.
@@ -18,12 +18,12 @@
 - Out: `tests/common/mod.rs` beyond reusing it, the engine repository, `Cargo.toml` (libc is already a Unix dependency), Windows code (phase-0002)
 
 ## Sub-tasks
-1. [todo] Create `src/parent_death.rs` with `pub(crate) fn guard(command: &mut tokio::process::Command)`; move the Linux hook from `src/ssh.rs` there unchanged; make `run_attempt` call `parent_death::guard` — done when: `grep -n "PR_SET_PDEATHSIG" src/ssh.rs` prints nothing and `cargo test --locked --lib` passes.
-2. [todo] Add the macOS watchdog described in Context under `#[cfg(target_os = "macos")]`, with a check that `getppid()` equals the expected parent before forking (as the Linux hook does) — done when: `cargo clippy --all-targets --locked -- -D warnings` passes on macOS.
-3. [todo] Add `tests/parent_death.rs` (`#![cfg(unix)]`): start `env!("CARGO_BIN_EXE_rusty-conduit-ssh")` with a `common::MockSsh` as `--ssh-bin`, a free `--http-port`, `--socks-port 0`, and a target; wait for the mock's first PID; `SIGKILL` the binary; assert the mock PID is dead within 10 s — done when: `cargo test --locked --test parent_death` passes 5 runs in a row on macOS.
-4. [todo] Show the test fails without the watchdog: temporarily make the macOS `guard` a no-op, run the test, restore — done when: the no-op run fails, the restored run passes, and `git diff --stat src/parent_death.rs` matches the restored state.
-5. [todo] Run the new test on Linux in Docker (command in `## Verify`) — done when: it exits 0.
-6. [todo] Update the `SSH tunnel supervisor` entry in `DOX.md` (Linux `PR_SET_PDEATHSIG`, macOS forked watchdog, Start file `src/parent_death.rs`) and add the note and `pkill` limitation to `docs/USER-GUIDE-ADVANCED.md` — done when: both files mention `parent_death.rs` or the watchdog, and the DOX closeout is done.
+1. [done] Create `src/parent_death.rs` with `pub(crate) fn guard(command: &mut tokio::process::Command)`; move the Linux hook from `src/ssh.rs` there unchanged; make `run_attempt` call `parent_death::guard` — done when: `grep -n "PR_SET_PDEATHSIG" src/ssh.rs` prints nothing and `cargo test --locked --lib` passes.
+2. [done] Add the macOS watchdog described in Context under `#[cfg(target_os = "macos")]`, with a check that `getppid()` equals the expected parent before forking (as the Linux hook does) — done when: `cargo clippy --all-targets --locked -- -D warnings` passes on macOS.
+3. [done] Add `tests/parent_death.rs` (`#![cfg(unix)]`): start `env!("CARGO_BIN_EXE_rusty-conduit-ssh")` with a `common::MockSsh` as `--ssh-bin`, a free `--http-port`, `--socks-port 0`, and a target; wait for the mock's first PID; `SIGKILL` the binary; assert the mock PID is dead within 10 s — done when: `cargo test --locked --test parent_death` passes 5 runs in a row on macOS.
+4. [done] Show the test fails without the watchdog: temporarily make the macOS `guard` a no-op, run the test, restore — done when: the no-op run fails, the restored run passes, and `git diff --stat src/parent_death.rs` matches the restored state.
+5. [done] Run the new test on Linux in Docker (command in `## Verify`) — done when: it exits 0.
+6. [done] Update the `SSH tunnel supervisor` entry in `DOX.md` (Linux `PR_SET_PDEATHSIG`, macOS forked watchdog, Start file `src/parent_death.rs`) and add the note and `pkill` limitation to `docs/USER-GUIDE-ADVANCED.md` — done when: both files mention `parent_death.rs` or the watchdog, and the DOX closeout is done.
 
 ## Verify
 ```sh
@@ -32,7 +32,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 python3 scripts/check-pure-rust-crypto.py
 for i in 1 2 3 4 5; do cargo test --locked --test parent_death || exit 1; done
-docker run --rm -v "$(cd .. && pwd)":/ws -w /ws/rusty-conduit-ssh -e CARGO_TARGET_DIR=/tmp/target rust:1-bookworm sh -c 'cargo test --locked --test parent_death'
+docker run --rm --init -v "$(cd .. && pwd)":/ws -w /ws/rusty-conduit-ssh -e CARGO_TARGET_DIR=/tmp/target rust:1-bookworm sh -c 'cargo test --locked --test parent_death'
 ```
 
 ## Escalate when
@@ -42,6 +42,19 @@ docker run --rm -v "$(cd .. && pwd)":/ws -w /ws/rusty-conduit-ssh -e CARGO_TARGE
 
 ## Log
 - began phase (planner)
+- sub-task 1: moved the Linux hook to src/parent_death.rs unchanged; run_attempt calls parent_death::guard
+- sub-task 2: macOS watchdog added; parent-registration failure stops ssh only on ESRCH (other errors exit the watchdog), so an unexpected kqueue error never kills a healthy tunnel
+- sub-task 3: tests/parent_death.rs; also asserts ssh received SIGTERM (graceful path)
+- sub-task 4: negative control failed as expected and left one orphaned mock ssh, killed by hand; no watchdog or mock left after passing runs
+- sub-task 5: amended this phase's docker command with --init so orphan zombies are reaped (PID 1 in the container is otherwise sh)
+- sub-task 6: DOX.md gets a separate Parent-death guard feature entry; user guide section 4 gets an "If the proxy is killed" note
+- phase done
 
 ## Evidence
-- (append-only: command → observed result)
+- `grep -n PR_SET_PDEATHSIG src/ssh.rs` → no output; `cargo test --locked --lib` → 119 passed
+- `cargo clippy --all-targets --locked -- -D warnings` → clean on macOS
+- `cargo test --locked --test parent_death` ×5 on macOS → 5× "1 passed" (0.63–0.84 s)
+- macOS guard replaced by a no-op → "ssh outlived its killed parent", FAILED after 10.8 s; restored file identical (`cmp` ok) → passes
+- fd-close loop cost (python os.closerange proxy): 10240 fds 1.0 ms, 65536 6.7 ms, 245760 24 ms; kern.maxfilesperproc 184320 → ≤ ~18 ms per spawn, in the watchdog only
+- docker rust:1-bookworm --init, `cargo test --locked --test parent_death` ×5 → 5× "1 passed"
+- phase Verify: fmt ok, clippy ok, `cargo test --locked` all suites ok (119 lib + integration), PURE_RUST_CRYPTO_OK

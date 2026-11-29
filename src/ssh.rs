@@ -478,7 +478,7 @@ async fn run_attempt(
         .stdout(Stdio::null())
         .stderr(stdio(cfg.inherit_stdio))
         .kill_on_drop(true);
-    guard_parent_death(&mut command);
+    crate::parent_death::guard(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
@@ -599,38 +599,6 @@ fn request_terminate(child: &Child) -> bool {
 #[cfg(not(unix))]
 fn request_terminate(_child: &Child) -> bool {
     false
-}
-
-/// On Linux, `ssh` gets `SIGTERM` when the thread that spawned it exits, so it cannot outlive
-/// a `SIGKILL`ed or OOM-killed parent and keep holding its `-R` ports. The spawning thread is
-/// a runtime worker (or the `block_on` thread), which lives as long as the runtime.
-/// `kill_on_drop` still covers orderly exits on every platform.
-#[cfg(target_os = "linux")]
-fn guard_parent_death(command: &mut Command) {
-    // SAFETY: `getpid` has no preconditions.
-    let parent = unsafe { libc::getpid() };
-    // SAFETY: the closure only makes async-signal-safe calls and does not allocate.
-    unsafe {
-        command.pre_exec(move || set_parent_death_signal(parent));
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn guard_parent_death(_command: &mut Command) {}
-
-/// The check after `prctl` closes the race where the parent died just before it.
-#[cfg(target_os = "linux")]
-fn set_parent_death_signal(expected_parent: libc::pid_t) -> io::Result<()> {
-    let signal = libc::SIGTERM as libc::c_ulong;
-    // SAFETY: `PR_SET_PDEATHSIG` takes integer arguments and touches no memory.
-    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, signal, 0, 0, 0) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `getppid` has no preconditions.
-    if unsafe { libc::getppid() } != expected_parent {
-        return Err(io::Error::from_raw_os_error(libc::ESRCH));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
