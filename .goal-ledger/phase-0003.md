@@ -1,6 +1,6 @@
 # phase-0003 — Run and fix on Windows
 
-- Status: todo
+- Status: done
 - Owner: executor
 - Depends on: phase-0002
 - Goal: Prove on a real Windows host that the full test suite passes and that killing `rusty-conduit-ssh` kills its `ssh` child.
@@ -18,11 +18,11 @@
 - Out: everything else, including `src/ssh.rs`, `src/lib.rs`, `Cargo.toml`, `Cargo.lock`, `.github/`, docs, and every other phase file
 
 ## Sub-tasks
-1. [todo] Check the toolchain: `rustc --version` and `cargo --version` print versions, and `git log -1 --format=%s` shows the phase-0003 delegation commit — done when: all three print and the subject contains `phase-0003`.
-2. [todo] Run `cargo clippy --all-targets --locked -- -D warnings` — done when: it exits 0.
-3. [todo] Run `cargo test --locked` — done when: it exits 0.
-4. [todo] Run `cargo test --locked --test parent_death` five times in a row — done when: all five exit 0.
-5. [todo] Manual check in PowerShell, after sub-task 3 built `target\debug\rusty-conduit-ssh.exe`: run the block below and paste its whole output into `## Evidence` — done when: the first listing shows a `cmd.exe` child and the final listing prints nothing.
+1. [done] Check the toolchain: `rustc --version` and `cargo --version` print versions, and `git log -1 --format=%s` shows the phase-0003 delegation commit — done when: all three print and the subject contains `phase-0003`.
+2. [done] Run `cargo clippy --all-targets --locked -- -D warnings` — done when: it exits 0.
+3. [done] Run `cargo test --locked` — done when: it exits 0.
+4. [done] Run `cargo test --locked --test parent_death` five times in a row — done when: all five exit 0.
+5. [done] Manual check in PowerShell, after sub-task 3 built `target\debug\rusty-conduit-ssh.exe`: run the block below and paste its whole output into `## Evidence` — done when: the first listing shows a `cmd.exe` child and the final listing prints nothing.
    ```powershell
    $d = New-Item -ItemType Directory -Force "$env:TEMP\rcs-manual"
    @'
@@ -53,7 +53,23 @@ cargo test --locked --test parent_death
 - Rust refuses to run the `.cmd` mock (batch-file argument escaping error) → stop, set Status: needs-human — reason: the exact error.
 
 ## Log
-- (append-only, one line per event)
+- began phase (executor, Windows host, PowerShell + Git Bash, no WSL)
+- goal-ledger-execute skill was not installed on the Windows host; the user approved recording results by hand from this phase file
+- sub-task 1: Rust was missing at first; the user installed it (rustup, MSVC host toolchain)
+- sub-tasks 2–5: every check passed on the first run; no fix-up needed, so `src/parent_death.rs` and `tests/parent_death.rs` are unchanged
+- phase done
 
 ## Evidence
-- (append-only: command → observed result)
+- `rustc --version` → `rustc 1.100.1 (20ddd0171 2026-11-25)`; `cargo --version` → `cargo 1.100.1 (3acc79c0c 2026-11-05)`; `git log -1 --format=%s` → `goal-ledger(delegate): phase-0003 — Run and fix on Windows`
+- `cargo clippy --all-targets --locked -- -D warnings` → exit 0; tail: `Checking rusty-conduit-ssh v2.4.0 (...)` / `Finished \`dev\` profile [unoptimized + debuginfo] target(s) in 1m 29s`
+- `cargo test --locked` → exit 0; 146 passed, 0 failed (lib 109; cli_contract 3; http_proxy 7; mitm_proxy 7; mux_port 4; parent_death 1 in 6.23s; socks_proxy 7; validate_cmd 8; the Unix-only suites ran 0 tests)
+- `cargo test --locked --test parent_death` ×5 → all exit 0, each `test result: ok. 1 passed; 0 failed` (6.23–6.25s)
+- Manual PowerShell block (run as written) → whole output:
+  ```
+  ProcessId Name
+  --------- ----
+      16072 conhost.exe
+      14060 cmd.exe
+  ```
+  The first listing shows the `cmd.exe` mock `ssh` as a child of `rusty-conduit-ssh.exe`; after `Stop-Process -Force` and 5 s, the final listing printed nothing (no `rcs-manual` `cmd.exe` left)
+- Also passed on Windows: `cargo fmt --check` → exit 0; `python3 scripts/check-pure-rust-crypto.py` → `PURE_RUST_CRYPTO_OK`

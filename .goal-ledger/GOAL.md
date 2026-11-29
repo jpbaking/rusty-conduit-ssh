@@ -6,7 +6,7 @@
 - Done when: `tests/parent_death.rs` passes on macOS, Linux, and Windows (it kills the real `rusty-conduit-ssh` binary hard and asserts the mock `ssh` child is gone within 10 s), `cargo clippy --target x86_64-pc-windows-gnu` is clean, and the Full verification command passes on macOS.
 - Goal status: executing
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0002
+- Last completed phase: phase-0003
 
 ## Execution
 - Execution mode: delegated
@@ -26,13 +26,13 @@
 ## Phases
 - [done] phase-0001 — macOS watchdog and kill-the-parent test
 - [done] phase-0002 — Windows Job Object, compile-checked from macOS
-- [todo] phase-0003 — Run and fix on Windows
+- [done] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: phase-0003 delegated
-- Next role: executor
-- Next action: execute phase-0003 on a Windows host (the user pushes this branch, the Windows agent runs it, the user brings its commits back; executors never push)
-- Last verified evidence: Full verification passed on macOS, including Windows clippy (2026-11-30)
+- Current position: phase-0003 done on a Windows host; all phases done
+- Next role: planner
+- Next action: the user brings this branch's commits back to macOS; the planner reviews phase-0003's Evidence and runs Full verification for review and acceptance
+- Last verified evidence: on Windows, clippy, `cargo test --locked`, `parent_death` ×5 and the manual `Stop-Process -Force` kill check all passed, with no code changes (2026-11-30)
 - Blockers: none
 
 ## Review
@@ -49,3 +49,5 @@
 - began phase-0002 (planner)
 - closed phase-0002 (Windows Job Object; compile-checked for x86_64-pc-windows-gnu)
 - delegated phase-0003 to a Windows-host executor
+- began phase-0003 (executor, Windows host)
+- closed phase-0003 (every Verify command passed on Windows; no fix-up needed)
