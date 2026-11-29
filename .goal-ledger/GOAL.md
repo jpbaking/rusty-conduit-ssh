@@ -29,9 +29,9 @@
 - [todo] phase-0003 — Run and fix on Windows
 
 ## Handoff
-- Current position: phase-0002 done
-- Next role: planner
-- Next action: delegate phase-0003 to the Windows agent once the user approves pushing the goal branch
+- Current position: phase-0003 delegated
+- Next role: executor
+- Next action: execute phase-0003 on a Windows host (the user pushes this branch, the Windows agent runs it, the user brings its commits back; executors never push)
 - Last verified evidence: Full verification passed on macOS, including Windows clippy (2026-11-30)
 - Blockers: none
 
@@ -48,3 +48,4 @@
 - closed phase-0001 (macOS watchdog; test passes on macOS and Linux, fails without the guard)
 - began phase-0002 (planner)
 - closed phase-0002 (Windows Job Object; compile-checked for x86_64-pc-windows-gnu)
+- delegated phase-0003 to a Windows-host executor
