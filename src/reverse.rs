@@ -11,62 +11,48 @@
 //! every locally resolved IP, so an IP/CIDR-only allowlist still admits a hostname that
 //! resolves into it, and DNS-to-blocked-IP bypasses are refused.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
+use rusty_conduit_engine::reverse::{ReverseProxy as EngineReverseProxy, ReverseProxyOptions};
 
 use crate::config::Config;
 use crate::http::ErrorPageTemplate;
 use crate::logging::{AccessLogger, Logger, ProxyDirection};
 use crate::mitm::MitmState;
-use crate::net::DEFAULT_CONNECT_TIMEOUT;
-use crate::routing::{RoutingInput, RoutingSetupError, RoutingState};
-use crate::server::{ListenPlan, ListenerRole, ProtocolHandlers, Server, ShutdownReport};
+use crate::routing::{RoutingSetupError, RoutingState};
+use crate::server::{ListenPlan, ProtocolHandlers, ShutdownReport};
 use crate::ssh::ReverseForward;
-use crate::upstream::DialerOptions;
 use crate::{build_engines_with, EngineHandlers};
+
+/// The engine reverse-proxy options for `cfg`.
+pub fn reverse_options(cfg: &Config) -> ReverseProxyOptions {
+    let mut opts = ReverseProxyOptions::default();
+    opts.remote_bind = cfg.reverse_bind;
+    opts.http_port = cfg.reverse_http_port;
+    opts.socks_port = cfg.reverse_socks_port;
+    opts.max_connections = cfg.reverse_max_connections;
+    opts.filter = cfg.reverse_filter();
+    opts.mitm_enabled = cfg.mitm_enabled();
+    opts.keepalive = cfg.tcp_keepalive_settings();
+    opts
+}
 
 /// Plan for the reverse proxy: ephemeral loopback ports, never reachable directly from the
 /// network. They are bound once, so `ssh -R` targets stay stable across reconnects.
 pub fn reverse_listen_plan(cfg: &Config) -> ListenPlan {
-    let ephemeral = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-    if cfg.is_reverse_multiplexed() {
-        return ListenPlan::Multiplexed(ephemeral);
-    }
-    ListenPlan::Separate {
-        http: (cfg.reverse_http_port > 0).then_some(ephemeral),
-        socks: (cfg.reverse_socks_port > 0).then_some(ephemeral),
-    }
+    reverse_options(cfg).listen_plan()
 }
 
 /// Reverse routing: every request egresses through `direct` (local DNS), with the reverse
 /// allow/block filter enforced by the direct dialer, the configured keepalive, and the
 /// default connect timeout.
 pub fn reverse_routing(cfg: &Config) -> Result<RoutingState, RoutingSetupError> {
-    let input = RoutingInput {
-        filter: None,
-        mitm_enabled: cfg.mitm_enabled(),
-        keepalive: cfg.tcp_keepalive_settings(),
-        connect_timeout: DEFAULT_CONNECT_TIMEOUT,
-        ..RoutingInput::default()
-    };
-    let opts = DialerOptions {
-        filter: cfg.reverse_filter().map(Arc::new),
-        ..DialerOptions::default()
-    };
-    RoutingState::from_input(&input, opts)
+    reverse_options(cfg).routing()
 }
 
 /// A running reverse proxy server.
 #[derive(Debug)]
-pub struct ReverseProxy {
-    forwards: Vec<ReverseForward>,
-    token: CancellationToken,
-    run: JoinHandle<ShutdownReport>,
-    reaper: Option<JoinHandle<()>>,
-}
+pub struct ReverseProxy(EngineReverseProxy);
 
 impl ReverseProxy {
     /// Bind and start serving, or return `Ok(None)` when no reverse port is configured.
@@ -82,69 +68,31 @@ impl ReverseProxy {
         logger: &Logger,
         error_page: &ErrorPageTemplate,
     ) -> Result<Option<Self>, String> {
-        if !cfg.reverse_enabled() {
-            return Ok(None);
-        }
-
-        let keepalive = cfg.tcp_keepalive_settings();
-        let routing = reverse_routing(cfg)
-            .map_err(|e| format!("reverse proxy routing setup failed: {e}"))?
-            .shared();
-
         let access = access.clone().with_direction(ProxyDirection::Reverse);
-        let (http, socks) =
-            build_engines_with(cfg, mitm, &access, logger, routing, error_page.clone());
-        let handlers: Arc<dyn ProtocolHandlers> = Arc::new(EngineHandlers::new(http, socks));
-        let server = Server::bind(reverse_listen_plan(cfg), handlers, logger.clone())
-            .await
-            .map_err(|e| format!("reverse proxy: {e}"))?
-            .with_max_connections(cfg.reverse_max_connections)
-            .with_tcp_keepalive(keepalive);
-
-        let mut forwards = Vec::new();
-        for (role, local) in server.listeners() {
-            let port = match role {
-                ListenerRole::Http | ListenerRole::Multiplexed => cfg.reverse_http_port,
-                ListenerRole::Socks => cfg.reverse_socks_port,
-            };
-            let remote = SocketAddr::new(cfg.reverse_bind, port);
-            logger.info(format!(
-                "reverse {role} proxy listening on {local}, exposed on SSH target at {remote} \
-                 (ssh -R {remote}:{local})"
-            ));
-            forwards.push(ReverseForward { remote, local });
-        }
-
-        let token = server.shutdown_token();
-        let reaper = mitm.map(|m| m.cache.spawn_reaper(token.clone(), logger.clone()));
-        let run = tokio::spawn(server.run());
-        Ok(Some(Self {
-            forwards,
-            token,
-            run,
-            reaper,
-        }))
+        let proxy = EngineReverseProxy::start(&reverse_options(cfg), mitm, logger, |routing| {
+            let (http, socks) =
+                build_engines_with(cfg, mitm, &access, logger, routing, error_page.clone());
+            Arc::new(EngineHandlers::new(http, socks)) as Arc<dyn ProtocolHandlers>
+        })
+        .await?;
+        Ok(proxy.map(Self))
     }
 
     /// The `ssh -R` forwards for the bound listeners.
     pub fn forwards(&self) -> &[ReverseForward] {
-        &self.forwards
+        self.0.forwards()
     }
 
     /// Stop accepting, drain in-flight connections, and join the certificate reaper.
     pub async fn shutdown(self) -> ShutdownReport {
-        self.token.cancel();
-        let report = self.run.await.unwrap_or(ShutdownReport { drained: false });
-        if let Some(reaper) = self.reaper {
-            let _ = reaper.await;
-        }
-        report
+        self.0.shutdown().await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     fn loopback(port: u16) -> SocketAddr {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)

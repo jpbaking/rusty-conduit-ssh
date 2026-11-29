@@ -218,6 +218,8 @@ pub fn app_version() -> &'static str {
     rusty_conduit_engine::app_version!()
 }
 
+rusty_conduit_engine::shared_cli_flags!(env_prefix = "RUSTY_CONDUIT_SSH_", reverse_proxy = true);
+
 /// Raw command-line / environment input (`clap` derive with `env` fallbacks).
 #[derive(Debug, Clone, Default, Parser)]
 #[command(
@@ -243,76 +245,14 @@ pub struct CliArgs {
     )]
     pub target_option: Option<String>,
 
-    /// Optional TOML configuration file path
-    #[arg(
-        long,
-        global = true,
-        value_name = "PATH",
-        env = "RUSTY_CONDUIT_SSH_CONFIG"
-    )]
-    pub config: Option<PathBuf>,
+    #[command(flatten)]
+    pub config_flag: SharedConfigFlag,
 
-    /// IPv4 or IPv6 address to bind listeners to [default: 127.0.0.1]
-    #[arg(long, value_name = "IP", env = "RUSTY_CONDUIT_SSH_BIND")]
-    pub bind: Option<IpAddr>,
+    #[command(flatten)]
+    pub listen: SharedListenFlags,
 
-    /// HTTP/HTTPS proxy port, 0 to disable [default: 3128]
-    #[arg(long, value_name = "PORT", env = "RUSTY_CONDUIT_SSH_HTTP_PORT")]
-    pub http_port: Option<u16>,
-
-    /// SOCKS4/4a/5 proxy port, 0 to disable [default: 1080]
-    #[arg(long, value_name = "PORT", env = "RUSTY_CONDUIT_SSH_SOCKS_PORT")]
-    pub socks_port: Option<u16>,
-
-    /// Maximum concurrent client connections; excess connections are closed immediately, 0 = unlimited [default: 4096]
-    #[arg(long, value_name = "N", env = "RUSTY_CONDUIT_SSH_MAX_CONNECTIONS")]
-    pub max_connections: Option<usize>,
-
-    /// Idle time before TCP keepalive probes start on forward and reverse client and upstream sockets, 0 = disabled [default: 60s]
-    #[arg(
-        long,
-        value_name = "DURATION",
-        env = "RUSTY_CONDUIT_SSH_TCP_KEEPALIVE",
-        value_parser = humantime::parse_duration
-    )]
-    pub tcp_keepalive: Option<Duration>,
-
-    /// Time between unanswered TCP keepalive probes [default: 10s]
-    #[arg(
-        long,
-        value_name = "DURATION",
-        env = "RUSTY_CONDUIT_SSH_TCP_KEEPALIVE_INTERVAL",
-        value_parser = humantime::parse_duration
-    )]
-    pub tcp_keepalive_interval: Option<Duration>,
-
-    /// Unanswered TCP keepalive probes before the connection is closed [default: 5]
-    #[arg(
-        long,
-        value_name = "N",
-        env = "RUSTY_CONDUIT_SSH_TCP_KEEPALIVE_RETRIES"
-    )]
-    pub tcp_keepalive_retries: Option<u32>,
-
-    /// Allowlist of destinations for the forward proxy (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated.
-    /// When combined with --block, serves as exceptions to the blocklist.
-    #[arg(
-        long,
-        value_name = "RULE",
-        value_delimiter = ',',
-        env = "RUSTY_CONDUIT_SSH_ALLOW"
-    )]
-    pub allow: Vec<FilterRule>,
-
-    /// Blocklist of destinations for the forward proxy (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated.
-    /// Combine with --allow to carve out exceptions.
-    #[arg(
-        long,
-        value_name = "RULE",
-        value_delimiter = ',',
-        env = "RUSTY_CONDUIT_SSH_BLOCK"
-    )]
-    pub block: Vec<FilterRule>,
+    #[command(flatten)]
+    pub connection: SharedConnectionFlags,
 
     /// Remote bind IP on the SSH target for the reverse proxy (ssh -R) [default: 127.0.0.1]
     #[arg(long, value_name = "IP", env = "RUSTY_CONDUIT_SSH_REVERSE_BIND")]
@@ -358,110 +298,8 @@ pub struct CliArgs {
     )]
     pub reverse_block: Vec<FilterRule>,
 
-    /// Path to PEM-encoded CA certificate (enables MITM together with --mitm-ca-key)
-    #[arg(long, value_name = "PATH", env = "RUSTY_CONDUIT_SSH_MITM_CA_CERT")]
-    pub mitm_ca_cert: Option<PathBuf>,
-
-    /// Path to PEM-encoded CA private key
-    #[arg(long, value_name = "PATH", env = "RUSTY_CONDUIT_SSH_MITM_CA_KEY")]
-    pub mitm_ca_key: Option<PathBuf>,
-
-    /// Path to PKCS#12 (.p12/.pfx) CA bundle (enables MITM)
-    #[arg(long, value_name = "PATH", env = "RUSTY_CONDUIT_SSH_MITM_CA_P12")]
-    pub mitm_ca_p12: Option<PathBuf>,
-
-    /// Passphrase for the PKCS#12 bundle or encrypted PEM key (prefer the env var or a passphrase file)
-    #[arg(
-        long,
-        value_name = "STR",
-        env = "RUSTY_CONDUIT_SSH_MITM_CA_PASSPHRASE",
-        hide_env_values = true
-    )]
-    pub mitm_ca_passphrase: Option<String>,
-
-    /// File containing the CA passphrase (trailing newline is trimmed)
-    #[arg(
-        long,
-        value_name = "PATH",
-        env = "RUSTY_CONDUIT_SSH_MITM_CA_PASSPHRASE_FILE"
-    )]
-    pub mitm_ca_passphrase_file: Option<PathBuf>,
-
-    /// In-memory TTL for generated MITM leaf certs, e.g. 30m, 1h, 3600s [default: 1h]
-    #[arg(
-        long,
-        value_name = "DURATION",
-        env = "RUSTY_CONDUIT_SSH_MITM_CERT_TTL",
-        value_parser = humantime::parse_duration
-    )]
-    pub mitm_cert_ttl: Option<Duration>,
-
-    /// Maximum cached MITM leaf certificates; expired then oldest entries are evicted, 0 = unlimited [default: 10240]
-    #[arg(
-        long,
-        value_name = "N",
-        env = "RUSTY_CONDUIT_SSH_MITM_CERT_CACHE_MAX_ENTRIES"
-    )]
-    pub mitm_cert_cache_max_entries: Option<usize>,
-
-    /// Accept invalid/self-signed upstream TLS certificates under MITM for matching destinations
-    /// (IP, CIDR, FQDN, or *.domain); repeatable or comma-separated
-    #[arg(
-        long = "mitm-insecure-host",
-        value_name = "RULE",
-        value_delimiter = ',',
-        env = "RUSTY_CONDUIT_SSH_MITM_INSECURE_HOST"
-    )]
-    pub mitm_insecure_host: Vec<String>,
-
-    /// Exclude matching destinations (IP, CIDR, FQDN, or *.domain) from MITM interception: they
-    /// get an opaque CONNECT tunnel instead; repeatable or comma-separated
-    #[arg(
-        long = "mitm-bypass-host",
-        value_name = "RULE",
-        value_delimiter = ',',
-        env = "RUSTY_CONDUIT_SSH_MITM_BYPASS_HOST"
-    )]
-    pub mitm_bypass_host: Vec<String>,
-
-    /// UNSAFE blind trust: skip upstream TLS certificate verification for ALL MITM targets
-    #[arg(
-        long = "mitm-insecure",
-        env = "RUSTY_CONDUIT_SSH_MITM_INSECURE",
-        action = ArgAction::SetTrue,
-        value_parser = clap::builder::BoolishValueParser::new()
-    )]
-    pub mitm_insecure: bool,
-
-    /// Reject HTTP/HTTPS traffic over SOCKS4/4a/5 (works with or without MITM)
-    #[arg(
-        long,
-        env = "RUSTY_CONDUIT_SSH_SOCKS_BLOCK_WEB",
-        action = ArgAction::SetTrue,
-        value_parser = clap::builder::BoolishValueParser::new()
-    )]
-    pub socks_block_web: bool,
-
-    /// HTML template file for proxy-generated HTTP error pages (placeholders: {{status}},
-    /// {{reason}}, {{message}}, {{target}}) [default: built-in page]
-    #[arg(long, value_name = "PATH", env = "RUSTY_CONDUIT_SSH_ERROR_PAGE")]
-    pub error_page: Option<PathBuf>,
-
-    /// Log level: QUIET, FATAL, ERROR, INFO, DEBUG, VERBOSE (case-insensitive) [default: INFO]
-    #[arg(long, value_name = "LEVEL", env = "RUSTY_CONDUIT_SSH_LOG_LEVEL")]
-    pub log_level: Option<LogLevel>,
-
-    /// Access/SOCKS log format: text (logfmt) or json (NDJSON) [default: text]
-    #[arg(long, value_name = "FMT", env = "RUSTY_CONDUIT_SSH_LOG_FORMAT")]
-    pub log_format: Option<LogFormat>,
-
-    /// Optional file path for HTTP/HTTPS access logs
-    #[arg(long, value_name = "PATH", env = "RUSTY_CONDUIT_SSH_HTTP_ACCESS_LOG")]
-    pub http_access_log: Option<PathBuf>,
-
-    /// Optional file path for SOCKS4/4a/5 connection logs
-    #[arg(long, value_name = "PATH", env = "RUSTY_CONDUIT_SSH_SOCKS_LOG")]
-    pub socks_log: Option<PathBuf>,
+    #[command(flatten)]
+    pub mitm_log: SharedMitmLogFlags,
 
     /// Path or name of the ssh executable [default: ssh]
     #[arg(long, value_name = "PATH", env = "RUSTY_CONDUIT_SSH_SSH_BIN")]
@@ -620,7 +458,7 @@ impl CliInput {
             matches.value_source("socks_block_web"),
             Some(ValueSource::CommandLine | ValueSource::EnvVariable)
         );
-        let socks_block_web_value = args.socks_block_web;
+        let socks_block_web_value = args.mitm_log.socks_block_web;
         let no_reconnect_explicit = matches!(
             matches.value_source("no_reconnect"),
             Some(ValueSource::CommandLine | ValueSource::EnvVariable)
@@ -964,7 +802,7 @@ impl Config {
     /// Load the TOML file named by `--config` (if any) and merge it under the CLI/env input.
     /// Does not validate; call [`Config::validate`] afterwards.
     pub fn from_cli(cli: CliInput) -> Result<Self, ConfigError> {
-        let file = match &cli.args.config {
+        let file = match &cli.args.config_flag.config {
             Some(path) => Some(FileConfig::load(path)?),
             None => None,
         };
@@ -982,32 +820,24 @@ impl Config {
             key: e.key,
             message: e.message,
         };
-        let mitm = merge_mitm(
-            MitmCliValues {
-                ca_cert: a.mitm_ca_cert,
-                ca_key: a.mitm_ca_key,
-                ca_p12: a.mitm_ca_p12,
-                ca_passphrase: a.mitm_ca_passphrase,
-                ca_passphrase_file: a.mitm_ca_passphrase_file,
-                cert_ttl: a.mitm_cert_ttl,
-                cert_cache_max_entries: a.mitm_cert_cache_max_entries,
-                insecure_hosts: a.mitm_insecure_host,
-                bypass_hosts: a.mitm_bypass_host,
-                insecure: a.mitm_insecure,
-            },
-            Some(file.mitm),
-        )
-        .map_err(file_value)?;
-        let logging = merge_logging(
-            LoggingCliValues {
-                level: a.log_level,
-                format: a.log_format,
-                http_access_log: a.http_access_log,
-                socks_log: a.socks_log,
-            },
-            Some(file.logging),
-        )
-        .map_err(file_value)?;
+        let mut mitm_cli = MitmCliValues::default();
+        mitm_cli.ca_cert = a.mitm_log.mitm_ca_cert;
+        mitm_cli.ca_key = a.mitm_log.mitm_ca_key;
+        mitm_cli.ca_p12 = a.mitm_log.mitm_ca_p12;
+        mitm_cli.ca_passphrase = a.mitm_log.mitm_ca_passphrase;
+        mitm_cli.ca_passphrase_file = a.mitm_log.mitm_ca_passphrase_file;
+        mitm_cli.cert_ttl = a.mitm_log.mitm_cert_ttl;
+        mitm_cli.cert_cache_max_entries = a.mitm_log.mitm_cert_cache_max_entries;
+        mitm_cli.insecure_hosts = a.mitm_log.mitm_insecure_host;
+        mitm_cli.bypass_hosts = a.mitm_log.mitm_bypass_host;
+        mitm_cli.insecure = a.mitm_log.mitm_insecure;
+        let mitm = merge_mitm(mitm_cli, Some(file.mitm)).map_err(file_value)?;
+        let mut logging_cli = LoggingCliValues::default();
+        logging_cli.level = a.mitm_log.log_level;
+        logging_cli.format = a.mitm_log.log_format;
+        logging_cli.http_access_log = a.mitm_log.http_access_log;
+        logging_cli.socks_log = a.mitm_log.socks_log;
+        let logging = merge_logging(logging_cli, Some(file.logging)).map_err(file_value)?;
 
         let socks_block_web = if cli.socks_block_web_explicit {
             cli.socks_block_web_value
@@ -1043,15 +873,15 @@ impl Config {
         let file_block = file_filter_rules("block", file.block)?;
         let file_reverse_allow = file_filter_rules("reverse.allow", file.reverse.allow)?;
         let file_reverse_block = file_filter_rules("reverse.block", file.reverse.block)?;
-        let allow = if a.allow.is_empty() {
+        let allow = if a.connection.allow.is_empty() {
             file_allow
         } else {
-            a.allow
+            a.connection.allow
         };
-        let block = if a.block.is_empty() {
+        let block = if a.connection.block.is_empty() {
             file_block
         } else {
-            a.block
+            a.connection.block
         };
         let reverse_allow = if a.reverse_allow.is_empty() {
             file_reverse_allow
@@ -1071,24 +901,32 @@ impl Config {
         };
 
         let max_connections = a
+            .connection
             .max_connections
             .or(file.max_connections)
             .unwrap_or(d.max_connections);
         Ok(Config {
-            config_path: a.config,
-            bind: a.bind.or(file.bind).unwrap_or(d.bind),
-            http_port: a.http_port.or(file.http_port).unwrap_or(d.http_port),
-            socks_port: a.socks_port.or(file.socks_port).unwrap_or(d.socks_port),
+            config_path: a.config_flag.config,
+            bind: a.listen.bind.or(file.bind).unwrap_or(d.bind),
+            http_port: a.listen.http_port.or(file.http_port).unwrap_or(d.http_port),
+            socks_port: a
+                .listen
+                .socks_port
+                .or(file.socks_port)
+                .unwrap_or(d.socks_port),
             max_connections,
             tcp_keepalive: a
+                .connection
                 .tcp_keepalive
                 .or(file_keepalive)
                 .unwrap_or(d.tcp_keepalive),
             tcp_keepalive_interval: a
+                .connection
                 .tcp_keepalive_interval
                 .or(file_keepalive_interval)
                 .unwrap_or(d.tcp_keepalive_interval),
             tcp_keepalive_retries: a
+                .connection
                 .tcp_keepalive_retries
                 .or(file.tcp_keepalive_retries)
                 .unwrap_or(d.tcp_keepalive_retries),
@@ -1124,7 +962,7 @@ impl Config {
             mitm_bypass_hosts: mitm.bypass_hosts,
             mitm_insecure: mitm.insecure,
             socks_block_web,
-            error_page: a.error_page.or(file.error_page),
+            error_page: a.mitm_log.error_page.or(file.error_page),
             log_level: logging.level,
             log_format: logging.format,
             http_access_log: logging.http_access_log,
@@ -1340,13 +1178,13 @@ impl Config {
 
     /// Forward (`ssh -D`) listener settings for the engine [`Server`](crate::server::Server).
     pub fn server_options(&self) -> ServerOptions {
-        ServerOptions {
-            bind: self.bind,
-            http_port: self.http_port,
-            socks_port: self.socks_port,
-            max_connections: self.max_connections,
-            keepalive: self.tcp_keepalive_settings(),
-        }
+        let mut opts = ServerOptions::default();
+        opts.bind = self.bind;
+        opts.http_port = self.http_port;
+        opts.socks_port = self.socks_port;
+        opts.max_connections = self.max_connections;
+        opts.keepalive = self.tcp_keepalive_settings();
+        opts
     }
 
     /// Load the proxy error-page template: the `--error-page` file, or the built-in page.
@@ -1362,21 +1200,21 @@ impl Config {
 
     /// MITM settings for the engine ([`MitmState`](crate::mitm::MitmState)).
     pub fn mitm_options(&self) -> MitmOptions {
-        MitmOptions {
-            ca: self.ca_source(),
-            passphrase: self.mitm_ca_passphrase.clone(),
-            passphrase_file: self.mitm_ca_passphrase_file.clone(),
-            cert_ttl: self.mitm_cert_ttl,
-            cert_cache_max: self.mitm_cert_cache_max_entries,
-            upstream_tls: self.upstream_tls(),
-            // Invalid rules are rejected by [`Config::validate`]; any left on an unvalidated
-            // config are skipped here.
-            bypass_hosts: self
-                .mitm_bypass_hosts
-                .iter()
-                .filter_map(|rule| rule.parse::<FilterRule>().ok())
-                .collect(),
-        }
+        let mut opts = MitmOptions::default();
+        opts.ca = self.ca_source();
+        opts.passphrase = self.mitm_ca_passphrase.clone();
+        opts.passphrase_file = self.mitm_ca_passphrase_file.clone();
+        opts.cert_ttl = self.mitm_cert_ttl;
+        opts.cert_cache_max = self.mitm_cert_cache_max_entries;
+        opts.upstream_tls = self.upstream_tls();
+        // Invalid rules are rejected by [`Config::validate`]; any left on an unvalidated
+        // config are skipped here.
+        opts.bypass_hosts = self
+            .mitm_bypass_hosts
+            .iter()
+            .filter_map(|rule| rule.parse::<FilterRule>().ok())
+            .collect();
+        opts
     }
 
     /// Parse `mitm_bypass_hosts` into filter rules; the first invalid rule is an error.

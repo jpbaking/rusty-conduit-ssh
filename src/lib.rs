@@ -73,18 +73,17 @@ pub fn forward_routing(
         TUNNEL_PROFILE.to_string(),
         ProfileConfig::of_kind(ProfileType::External),
     )]);
-    let input = RoutingInput {
-        profiles,
-        routing: RoutingConfig {
-            default: OneOrMany::One(TUNNEL_PROFILE.to_string()),
-            ..RoutingConfig::default()
-        },
-        filter: cfg.forward_filter(),
-        mitm_enabled: cfg.mitm_enabled(),
-        listeners: Vec::new(),
-        keepalive: cfg.tcp_keepalive_settings(),
-        connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+    let mut input = RoutingInput::default();
+    input.profiles = profiles;
+    input.routing = RoutingConfig {
+        default: OneOrMany::One(TUNNEL_PROFILE.to_string()),
+        ..RoutingConfig::default()
     };
+    input.filter = cfg.forward_filter();
+    input.mitm_enabled = cfg.mitm_enabled();
+    input.listeners = Vec::new();
+    input.keepalive = cfg.tcp_keepalive_settings();
+    input.connect_timeout = DEFAULT_CONNECT_TIMEOUT;
     RoutingState::from_input(
         &input,
         DialerOptions::default().with_external(TUNNEL_PROFILE, dialer),
@@ -96,7 +95,7 @@ pub fn forward_routing(
 /// merging succeeded, otherwise the CLI/env level, otherwise the default `INFO`), so the
 /// `FATAL` message can still honour `--log-level QUIET`.
 pub fn load_config(cli: CliInput) -> Result<Config, (config::ConfigError, LogLevel)> {
-    let fallback_level = cli.args.log_level.unwrap_or(LogLevel::Info);
+    let fallback_level = cli.args.mitm_log.log_level.unwrap_or(LogLevel::Info);
     let cfg = Config::from_cli(cli).map_err(|e| (e, fallback_level))?;
     cfg.validate().map_err(|e| (e, cfg.log_level))?;
     Ok(cfg)

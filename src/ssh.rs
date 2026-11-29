@@ -42,18 +42,8 @@ const REVERSE_READY_GRACE: Duration = Duration::from_secs(1);
 const RECONNECT_JITTER: f64 = 0.2;
 
 /// One `ssh -R` forward: `remote` is bound on the SSH target and connects back to `local`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReverseForward {
-    pub remote: SocketAddr,
-    pub local: SocketAddr,
-}
-
-impl ReverseForward {
-    /// The `-R` argument. `SocketAddr` formatting brackets IPv6 as OpenSSH requires.
-    pub fn spec(&self) -> String {
-        format!("{}:{}", self.remote, self.local)
-    }
-}
+/// `SocketAddr` formatting brackets IPv6 as OpenSSH requires.
+pub use rusty_conduit_engine::reverse::ReverseForward;
 
 /// Settings for the supervised `ssh` process.
 #[derive(Clone, PartialEq, Eq)]
