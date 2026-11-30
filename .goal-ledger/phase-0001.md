@@ -1,56 +1,53 @@
-# phase-0001 — Hold dials while the tunnel reconnects (F-09 code and tests)
+# phase-0001 — Cache compiled dependencies in a BuildKit cache mount; document the glibc floor
 
 - Status: done
 - Owner: executor
 - Depends on: none
-- Goal: `Socks5UpstreamDialer::connect` waits for `TunnelState::Ready` within the dial's connect timeout while the supervisor reconnects, and fails at once once the supervisor has stopped, with unit and integration tests, exactly as the planner pre-verified it.
-- Done when: `git diff --exit-code f076f344b26eee21451c3f69394ea0a762476753 -- src tests` exits 0 and `cargo test --locked` passes.
+- Goal: Make the Dockerfile builder compile dependencies into a BuildKit cache mount and copy them into the layer, add the glibc 2.35 requirement to the Linux line of `docs/USER-GUIDE-BASIC.md`, and note both in `DOX.md`, exactly as the planner pre-verified them.
+- Done when: `git diff --exit-code 3c41727ce9276bcd3bad458ffaa74f96dd3c2b67 -- Dockerfile docs DOX.md src tests .github` exits 0.
 - Pattern to follow: none (the patch is the whole change)
 
 ## Context
-- Roadmap follow-up F-09: before this change, a request made during a short `ssh` reconnect failed at once. The supervisor (`src/ssh.rs`) drops its `watch::Sender<TunnelState>` only when supervision ends (`--no-reconnect` after a drop, or shutdown), so the dialer waits on the receiver while the sender is alive and fails fast when it is gone. The wait and the SOCKS handshake share one deadline.
-- The planner implemented and tested this in a scratch worktree and saved it as `/tmp/f12-patches/ssh-f09-code.patch` (`src/net.rs` and `tests/ssh_tunnel_proxy.rs`). Apply it; do not edit Rust code by hand.
-- The integration tests cap the connect timeout with a test-only `CappedTimeout` dialer so a down tunnel fails in 500 ms instead of the engine's fixed 10 s.
-- `f076f344b26eee21451c3f69394ea0a762476753` is the planner's scratch commit; it is in this repository's object database (the scratch worktree shares it), so `git diff <that sha>` works here.
+- Roadmap follow-up F-10 (preventive). Locally, the cache mount `rusty-conduit-ssh-deps` keeps compiled dependencies between `docker build` runs, so a `Cargo.lock` change such as an engine bump recompiles only what changed (measured: 8.8 s instead of 14.7 s for the dependency step). The copy into the layer keeps CI's GitHub Actions layer cache working, because CI starts every build with an empty mount. The planner built the image with this Dockerfile, with a warm and an empty mount, and ran the binary.
+- The guide line describes the next release: the engine's shared release workflow now builds Linux binaries on Ubuntu 22.04 with a glibc 2.35 floor (engine `c9d353d`; phase-0002 bumps the pin).
+- The planner saved the change as `/tmp/f10/patches/rusty-conduit-ssh-p1.patch`. Apply it; do not edit the files by hand. Building the Docker image is not part of this phase.
+- `3c41727ce9276bcd3bad458ffaa74f96dd3c2b67` is the planner's scratch commit; it is in this repository's object database (the scratch worktree shares it), so `git diff <that sha>` works here.
 - Project root: `/Users/j.baking/Workspace/rusty-conduit-series/rusty-conduit-ssh`. Your shell may start in the parent folder `rusty-conduit-series`, which has its own completed ledger that you must ignore. Start EVERY shell command with `cd /Users/j.baking/Workspace/rusty-conduit-series/rusty-conduit-ssh && `.
 - Never amend a commit. Append new lines at the END of each `## Log`.
 
 ## Scope
-- In: `src/net.rs`, `tests/ssh_tunnel_proxy.rs`
-- Out: `docs/`, `DOX.md` (phase-0002), `.github/` (phase-0003), `src/ssh.rs`, `src/lib.rs`, `tests/common/`, `Cargo.toml`, `Cargo.lock`, and every other file
+- In: `Dockerfile`, `docs/USER-GUIDE-BASIC.md`, `DOX.md`
+- Out: `.github/` (phase-0002), `src/`, `tests/`, `Cargo.toml`, `Cargo.lock`, every other file under `docs/`
 
 ## Sub-tasks
-1. [done] Run `git apply /tmp/f12-patches/ssh-f09-code.patch` — done when: it exits 0 and `git status --porcelain` lists exactly ` M src/net.rs` and ` M tests/ssh_tunnel_proxy.rs` (plus `.goal-ledger/` files).
-2. [done] Run `git diff --exit-code f076f344b26eee21451c3f69394ea0a762476753 -- src tests` — done when: it exits 0 with no output.
-3. [done] Run `cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings` — done when: both exit 0.
-4. [done] Run `cargo test --locked --lib net::` — done when: it exits 0 and reports `12 passed`.
-5. [done] Run `cargo test --locked --test ssh_tunnel_proxy` — done when: it exits 0 and reports `8 passed`, including `request_during_reconnect_is_held_until_the_tunnel_returns ... ok`.
-6. [done] Run `cargo test --locked && python3 scripts/check-pure-rust-crypto.py` — done when: both exit 0 and the last line is `PURE_RUST_CRYPTO_OK`.
+1. [done] Run `git apply /tmp/f10/patches/rusty-conduit-ssh-p1.patch` — done when: it exits 0 and `git status --porcelain` lists exactly ` M DOX.md`, ` M Dockerfile`, and ` M docs/USER-GUIDE-BASIC.md` (plus `.goal-ledger/` files).
+2. [done] Run `git diff --exit-code 3c41727ce9276bcd3bad458ffaa74f96dd3c2b67 -- Dockerfile docs DOX.md src tests .github` — done when: it exits 0 with no output.
+3. [done] Run `grep -c "id=rusty-conduit-ssh-deps,target=/cache/target" Dockerfile` — done when: it prints `1`.
 
 ## Verify
 ```sh
-git diff --exit-code f076f344b26eee21451c3f69394ea0a762476753 -- src tests
-cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-python3 scripts/check-pure-rust-crypto.py
+git diff --exit-code 3c41727ce9276bcd3bad458ffaa74f96dd3c2b67 -- Dockerfile docs DOX.md src tests .github
+grep -q "glibc 2.35 or newer" docs/USER-GUIDE-BASIC.md
 ```
 
 ## Escalate when
 - `git apply` fails or reports a conflict → stop, set Status: needs-human — reason: the exact `git apply` output. Do not edit the files by hand.
-- Any cargo command fails → stop, set Status: needs-human — reason: the command and the last 40 lines of its output. Do not change Rust code.
-- A test passes on one run and fails on another → stop, set Status: needs-human — reason: the test name and both outputs.
+- The diff against the scratch commit is not empty → stop, set Status: needs-human — reason: the diff output.
 
 ## Log
 - (append-only, one line per event)
-- 2026-11-30: began phase-0001 (Status: ongoing); applying /tmp/f12-patches/ssh-f09-code.patch to src/net.rs and tests/ssh_tunnel_proxy.rs
-- 2026-11-30: completed phase-0001 (Status: done); all 6 sub-tasks done; `cargo test --locked` passes, `PURE_RUST_CRYPTO_OK`; diff vs scratch commit f076f344 is empty
+- 2026-11-30: executor started phase-0001; applying /tmp/f10/patches/rusty-conduit-ssh-p1.patch
+- 2026-11-30: git apply exited 0; git status --porcelain lists M DOX.md, M Dockerfile, M docs/USER-GUIDE-BASIC.md plus .goal-ledger/phase-0001.md
+- 2026-11-30: git diff against 3c41727c exits 0 with no output for Dockerfile docs DOX.md src tests .github
+- 2026-11-30: grep -c cache mount id in Dockerfile prints 1
+- 2026-11-30: Verify block: git diff against 3c41727c exits 0; grep -q "glibc 2.35 or newer" in docs/USER-GUIDE-BASIC.md exits 0
+- 2026-11-30: phase-0001 completed; all sub-tasks done
 
 ## Evidence
 - (append-only: command → observed result)
-- `git apply /tmp/f12-patches/ssh-f09-code.patch` → exit 0; `git status --porcelain` lists ` M src/net.rs` and ` M tests/ssh_tunnel_proxy.rs`
-- `git diff --exit-code f076f344b26eee21451c3f69394ea0a762476753 -- src tests` → exit 0, no output
-- `cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings` → both exit 0
-- `cargo test --locked --lib net::` → exit 0, `12 passed`
-- `cargo test --locked --test ssh_tunnel_proxy` → exit 0, `8 passed`, including `request_during_reconnect_is_held_until_the_tunnel_returns ... ok`
-- `cargo test --locked && python3 scripts/check-pure-rust-crypto.py` → both exit 0, last line `PURE_RUST_CRYPTO_OK`
+- `git apply /tmp/f10/patches/rusty-conduit-ssh-p1.patch` → exit 0
+- `git status --porcelain` → ` M .goal-ledger/phase-0001.md`, ` M DOX.md`, ` M Dockerfile`, ` M docs/USER-GUIDE-BASIC.md`
+- `git diff --exit-code 3c41727ce9276bcd3bad458ffaa74f96dd3c2b67 -- Dockerfile docs DOX.md src tests .github` → exit 0, no output
+- `grep -c "id=rusty-conduit-ssh-deps,target=/cache/target" Dockerfile` → `1`
+- `git diff --exit-code 3c41727ce9276bcd3bad458ffaa74f96dd3c2b67 -- Dockerfile docs DOX.md src tests .github` (Verify) → exit 0, no output
+- `grep -q "glibc 2.35 or newer" docs/USER-GUIDE-BASIC.md` (Verify) → exit 0

@@ -1,45 +1,56 @@
-# phase-0002 — Document the reconnect hold (F-09 docs)
+# phase-0002 — Pin the shared workflows to the engine commit with the glibc floor
 
 - Status: done
 - Owner: executor
 - Depends on: phase-0001
-- Goal: Update the "What clients see" table in `docs/USER-GUIDE-ADVANCED.md` and the `Tunnel dialer` Feature Map entry in `DOX.md` for the reconnect hold, exactly as the planner pre-verified them.
-- Done when: `git diff --exit-code f5d64ea409c15521c8dfb172d194b2b6e33348cc -- docs DOX.md src tests` exits 0.
+- Goal: In `.github/workflows/ci.yml` and `.github/workflows/release.yml`, move the engine workflow pin from `171df61482fae07c44cd83da7b77e85bc69aaa8b` to `c9d353d964ba2fca0ff8b756add866b810e18574`, exactly as the planner pre-verified it.
+- Done when: `git diff --exit-code 235e9e2687bd8cb292cd8ce9d239d42e46c29ff5 -- .github/workflows/ci.yml .github/workflows/release.yml Dockerfile docs DOX.md src tests` exits 0.
 - Pattern to follow: none (the patch is the whole change)
 
 ## Context
-- The patch `/tmp/f12-patches/ssh-f09-docs.patch` replaces the table row `New request while the tunnel is down` with two rows (reconnecting: waits up to the 10-second connect timeout; stopped: fails immediately) and extends the `**Tunnel dialer (remote DNS)**` bullet in `DOX.md`. Apply it; do not edit the docs by hand.
-- `f5d64ea409c15521c8dfb172d194b2b6e33348cc` is the planner's scratch commit; it is in this repository's object database (the scratch worktree shares it), so `git diff <that sha>` works here.
+- `c9d353d964ba2fca0ff8b756add866b810e18574` is the engine commit whose `cli-release.yml` builds Linux binaries on Ubuntu 22.04 with the glibc floor. All three CLIs must pin the same commit; the workspace's `scripts/check-workspace.py` checks this. The engine commit is not pushed yet; that is the user's step.
+- The planner saved the change as `/tmp/f10/patches/rusty-conduit-ssh-p2.patch` (two one-line changes). Apply it; do not edit the YAML by hand.
+- `235e9e2687bd8cb292cd8ce9d239d42e46c29ff5` is the planner's scratch commit; it is in this repository's object database (the scratch worktree shares it), so `git diff <that sha>` works here.
 - Project root: `/Users/j.baking/Workspace/rusty-conduit-series/rusty-conduit-ssh`. Your shell may start in the parent folder `rusty-conduit-series`, which has its own completed ledger that you must ignore. Start EVERY shell command with `cd /Users/j.baking/Workspace/rusty-conduit-series/rusty-conduit-ssh && `.
 - Never amend a commit. Append new lines at the END of each `## Log`.
 
 ## Scope
-- In: `docs/USER-GUIDE-ADVANCED.md`, `DOX.md`
-- Out: `src/`, `tests/`, `.github/`, `README.md`, every other file under `docs/`
+- In: `.github/workflows/ci.yml`, `.github/workflows/release.yml`
+- Out: `Dockerfile`, `docs/`, `DOX.md` (phase-0001), `src/`, `tests/`, and every other file
 
 ## Sub-tasks
-1. [done] Run `git apply /tmp/f12-patches/ssh-f09-docs.patch` — done when: it exits 0 and `git status --porcelain` lists exactly ` M DOX.md` and ` M docs/USER-GUIDE-ADVANCED.md` (plus `.goal-ledger/` files).
-2. [done] Run `git diff --exit-code f5d64ea409c15521c8dfb172d194b2b6e33348cc -- docs DOX.md src tests` — done when: it exits 0 with no output.
-3. [done] Run `grep -c "New request while the tunnel is reconnecting" docs/USER-GUIDE-ADVANCED.md` — done when: it prints `1`.
+1. [done] Run `git apply /tmp/f10/patches/rusty-conduit-ssh-p2.patch` — done when: it exits 0 and `git status --porcelain` lists exactly ` M .github/workflows/ci.yml` and ` M .github/workflows/release.yml` (plus `.goal-ledger/` files).
+2. [done] Run `git diff --exit-code 235e9e2687bd8cb292cd8ce9d239d42e46c29ff5 -- .github/workflows/ci.yml .github/workflows/release.yml Dockerfile docs DOX.md src tests` — done when: it exits 0 with no output.
+3. [done] Run `grep -c "@c9d353d964ba2fca0ff8b756add866b810e18574" .github/workflows/ci.yml .github/workflows/release.yml` — done when: it prints `.github/workflows/ci.yml:1` and `.github/workflows/release.yml:1`.
+4. [done] Run the actionlint command from `## Verify` — done when: it exits 0 with no output.
 
 ## Verify
 ```sh
-git diff --exit-code f5d64ea409c15521c8dfb172d194b2b6e33348cc -- docs DOX.md src tests
-! grep -q "New request while the tunnel is down" docs/USER-GUIDE-ADVANCED.md
+docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 .github/workflows/*.yml
+git diff --exit-code 235e9e2687bd8cb292cd8ce9d239d42e46c29ff5 -- .github/workflows/ci.yml .github/workflows/release.yml Dockerfile docs DOX.md src tests
+! grep -q "171df61482fae07c44cd83da7b77e85bc69aaa8b" .github/workflows/ci.yml .github/workflows/release.yml
 ```
 
 ## Escalate when
 - `git apply` fails or reports a conflict → stop, set Status: needs-human — reason: the exact `git apply` output. Do not edit the files by hand.
+- actionlint reports anything → stop, set Status: needs-human — reason: the full actionlint output.
 - The diff against the scratch commit is not empty → stop, set Status: needs-human — reason: the diff output.
 
 ## Log
 - (append-only, one line per event)
-- 2026-11-30: began phase-0002 (Status: ongoing); applying /tmp/f12-patches/ssh-f09-docs.patch to DOX.md and docs/USER-GUIDE-ADVANCED.md
-- 2026-11-30: completed phase-0002 (Status: done); all 3 sub-tasks done; diff vs scratch commit f5d64ea4 is empty; `grep -c` prints 1; old "down" row absent; handing off to planner for review
+- 2026-11-30: executor started phase-0002; applying /tmp/f10/patches/rusty-conduit-ssh-p2.patch
+- 2026-11-30: git apply exited 0; git status --porcelain lists M .github/workflows/ci.yml, M .github/workflows/release.yml plus .goal-ledger/phase-0002.md
+- 2026-11-30: git diff against 235e9e2687 exits 0 with no output for .github/workflows/ci.yml .github/workflows/release.yml Dockerfile docs DOX.md src tests
+- 2026-11-30: grep -c engine pin in ci.yml and release.yml prints ci.yml:1 and release.yml:1
+- 2026-11-30: Verify block: actionlint exits 0; git diff against 235e9e2687 exits 0; ! grep -q old hash exits 0 (old hash not found)
+- 2026-11-30: phase-0002 completed; all sub-tasks done
 
 ## Evidence
 - (append-only: command → observed result)
-- `git apply /tmp/f12-patches/ssh-f09-docs.patch` → exit 0; `git status --porcelain` lists ` M DOX.md` and ` M docs/USER-GUIDE-ADVANCED.md`
-- `git diff --exit-code f5d64ea409c15521c8dfb172d194b2b6e33348cc -- docs DOX.md src tests` → exit 0, no output
-- `grep -c "New request while the tunnel is reconnecting" docs/USER-GUIDE-ADVANCED.md` → prints `1`
-- `! grep -q "New request while the tunnel is down" docs/USER-GUIDE-ADVANCED.md` → exit 0 (old row absent)
+- `git apply /tmp/f10/patches/rusty-conduit-ssh-p2.patch` → exit 0
+- `git status --porcelain` → ` M .github/workflows/ci.yml`, ` M .github/workflows/release.yml`, ` M .goal-ledger/phase-0002.md`
+- `git diff --exit-code 235e9e2687bd8cb292cd8ce9d239d42e46c29ff5 -- .github/workflows/ci.yml .github/workflows/release.yml Dockerfile docs DOX.md src tests` → exit 0, no output
+- `grep -c "@c9d353d964ba2fca0ff8b756add866b810e18574" .github/workflows/ci.yml .github/workflows/release.yml` → `.github/workflows/ci.yml:1` and `.github/workflows/release.yml:1`
+- `docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 .github/workflows/*.yml` (Verify) → exit 0, no output
+- `git diff --exit-code 235e9e2687bd8cb292cd8ce9d239d42e46c29ff5 -- .github/workflows/ci.yml .github/workflows/release.yml Dockerfile docs DOX.md src tests` (Verify) → exit 0, no output
+- `! grep -q "171df61482fae07c44cd83da7b77e85bc69aaa8b" .github/workflows/ci.yml .github/workflows/release.yml` (Verify) → exit 0 (old hash not found)

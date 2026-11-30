@@ -1,32 +1,31 @@
-# GOAL — Hold dials during reconnects (F-09) and call the shared workflows (F-12)
+# GOAL — Docker dependency cache mount and the glibc floor (F-10)
 
 ## Goal
-- Goal ID: 20261130-reconnect-hold-and-shared-workflows
-- Outcome: While the `ssh` tunnel reconnects, new dials wait for it within their connect timeout instead of failing at once (and still fail at once after the supervisor stops), documented in the user guide and DOX; and CI and release are thin callers of the engine's shared workflows at commit `171df61482fae07c44cd83da7b77e85bc69aaa8b`.
-- Done when: `src/`, `tests/`, `docs/`, `.github/`, and `DOX.md` are byte-identical to the planner's scratch commit `0653e91a28d4aa4f26d3f995e146141002dd5b0b`, and the Full verification command exits 0.
+- Goal ID: 20261130-docker-cache-and-glibc-floor
+- Outcome: `rusty-conduit-ssh`'s Dockerfile caches compiled dependencies in a BuildKit cache mount for local builds without slowing CI, the basic guide states the glibc 2.35 requirement for Linux binaries, and CI and release call the engine's shared workflows at `c9d353d964ba2fca0ff8b756add866b810e18574`.
+- Done when: `Dockerfile`, `docs/`, `DOX.md`, and `.github/` are byte-identical to the planner's scratch commit `235e9e2687bd8cb292cd8ce9d239d42e46c29ff5`, `docker build .` succeeds and the image runs, and the Full verification command exits 0.
 - Goal status: completed
 - Goal status meaning: drafting | approved | executing | blocked-on-human | in-review | awaiting-acceptance | completed | abandoned
-- Last completed phase: phase-0003
+- Last completed phase: phase-0002
 
 ## Execution
 - Execution mode: delegated
-- Planner tier: Claude Fable 5 (plans, pre-verifies every phase in the scratch worktree `/tmp/rcs-f09`, reviews, accepts)
+- Planner tier: Claude Fable 5 (plans, pre-verifies every phase in the scratch worktree `/tmp/rcs-f10`, reviews, accepts)
 - Executor tier: opencode with `remote-lm/nvidia-nemotron-3.5-bolt-74b-a9b-24gb` (Nemotron, opencode's default model) in a herdr pane
-- Full verification: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked && python3 scripts/check-pure-rust-crypto.py && docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 .github/workflows/*.yml && git diff --exit-code 0653e91a28d4aa4f26d3f995e146141002dd5b0b -- src tests docs .github DOX.md
+- Full verification: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked && python3 scripts/check-pure-rust-crypto.py && docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 .github/workflows/*.yml && git diff --exit-code 235e9e2687bd8cb292cd8ce9d239d42e46c29ff5 -- Dockerfile docs DOX.md .github src tests && docker build -q -t gate-d-rusty-conduit-ssh . && docker run --rm gate-d-rusty-conduit-ssh --version
 
 ## Git
 - Repository: yes
 - Strategy: isolated-branch
 - Starting branch: main
-- Work branch: goal/20261130-reconnect-hold-and-shared-workflows
-- Baseline commit: 36c09bd31d4ae5aa02de0acfab6faffd4dcf81ca
-- Starting upstream at start: origin/main@36c09bd31d4ae5aa02de0acfab6faffd4dcf81ca
+- Work branch: goal/20261130-docker-cache-and-glibc-floor
+- Baseline commit: 299cc8ab985ac4889b6a006012c18ac972618123
+- Starting upstream at start: origin/main@299cc8ab985ac4889b6a006012c18ac972618123
 - Work upstream at start: none
 
 ## Phases
-- [done] phase-0001 — Hold dials while the tunnel reconnects (F-09 code and tests)
-- [done] phase-0002 — Document the reconnect hold (F-09 docs)
-- [done] phase-0003 — Call the engine's shared CI and release workflows and document them
+- [done] phase-0001 — Cache compiled dependencies in a BuildKit cache mount; document the glibc floor
+- [done] phase-0002 — Pin the shared workflows to the engine commit with the glibc floor
 
 ## Handoff
 - Current position: completed
@@ -37,25 +36,17 @@
 
 ## Review
 - Reviewed by: planner (Claude Fable 5), 2026-11-30
-- Verification result: Full verification exit 0: cargo fmt --check, clippy -D warnings, 184 tests passed (including the 4 new net:: unit tests and request_during_reconnect_is_held_until_the_tunnel_returns), PURE_RUST_CRYPTO_OK, actionlint clean, src/tests/docs/.github/DOX.md identical to 0653e91
-- Diff reviewed: 36c09bd..HEAD, read in full; 6 non-ledger paths (src/net.rs, tests/ssh_tunnel_proxy.rs, docs/USER-GUIDE-ADVANCED.md, DOX.md, .github/workflows/ci.yml, .github/workflows/release.yml), all inside a phase's Scope; every commit carries the Goal-ID; no merges or foreign commits
-- Findings: no code findings. Ledger finding, repaired by the planner: the executor kept its mirror status in the planner-only `Goal status` line instead of the phase lines (see Log). Before delegation the planner widened the margin of the_wait_counts_against_the_connect_timeout (Ready at 500 ms, 600 ms timeout, bound under 1 s; a fresh timeout would take at least 1.1 s) so it cannot flake on a loaded runner. The new callers only run on GitHub once the engine commit 171df61 is pushed
+- Verification result: Full verification exit 0: cargo fmt --check, clippy -D warnings, 184 tests passed, PURE_RUST_CRYPTO_OK, actionlint clean, Dockerfile/docs/DOX.md/.github identical to 235e9e2, docker build . succeeded and the image's binary ran
+- Diff reviewed: 299cc8a..HEAD, read in full; non-ledger paths: .github/workflows/ci.yml .github/workflows/release.yml DOX.md Dockerfile docs/USER-GUIDE-BASIC.md - all inside a phase's Scope; every commit carries the Goal-ID; no merges or foreign commits
+- Findings: none. The new pin and the glibc floor run on GitHub only after the engine commit c9d353d is pushed; the floor itself first runs at the next tagged release
 
 ## Log
-- created ledger with 3 phases. Roadmap follow-ups F-09 and F-12 (workspace `docs/OPTIMIZATION.md`). F-09 keeps the old immediate failure only when the tunnel cannot return. The user chose the engine as host and full-SHA pins (2026-11-30); the engine templates are merged locally as `171df61482fae07c44cd83da7b77e85bc69aaa8b` (goal `20261130-cli-workflow-templates`), not pushed yet, so these callers only run on GitHub after the user pushes the engine first
-- 2026-11-30: user approved the plan, the goal branch, execution, and a local squash merge into main after a clean Gate D, with no push (Gates A–C)
+- created ledger with 2 phases. Roadmap follow-up F-10, done preventively at the user's request (2026-11-30). The engine side (goal `20261130-glibc-floor`) is merged locally as `c9d353d964ba2fca0ff8b756add866b810e18574`, not pushed yet
+- 2026-11-30: user approved doing F-10 preventively with Nemotron; same strategy as the previous goals: goal branch, local squash merge after a clean Gate D, no push
 - delegated phase-0001 to opencode (Nemotron) in herdr, with prepared commit message files
-- 2026-11-30: began executing phase-0001 (Status: ongoing); applying the F-09 code patch to src/net.rs and tests/ssh_tunnel_proxy.rs
-- 2026-11-30: phase-0001 done (Status: done); all sub-tasks done; `cargo test --locked` passes, `PURE_RUST_CRYPTO_OK`; diff vs scratch commit f076f344 is empty; handing off to planner for review
-- planner reviewed phase-0001: src/ and tests/ identical to f076f34, Evidence complete
-- delegated phase-0002 to the same opencode (Nemotron) session
-- 2026-11-30: began executing phase-0002 (Status: ongoing); applying /tmp/f12-patches/ssh-f09-docs.patch to DOX.md and docs/USER-GUIDE-ADVANCED.md
-- 2026-11-30: phase-0002 done (Status: done); all sub-tasks done; diff vs scratch commit f5d64ea4 is empty; handing off to planner for review
-- planner reviewed phase-0002: docs and DOX.md identical to f5d64ea, Evidence complete
-- delegated phase-0003 to the same opencode (Nemotron) session
-- 2026-11-30: began executing phase-0003 (Status: ongoing); applying /tmp/f12-patches/ssh-f12.patch to .github/workflows/ci.yml, .github/workflows/release.yml, and DOX.md
-- 2026-11-30: phase-0003 done (Status: done); all sub-tasks done; diff vs scratch commit 0653e91a is empty; actionlint passes; handing off to planner for review
-- closed phase-0003 (executor); every phase file matched its scratch commit and recorded complete Evidence
-- planner repair: in every phase the executor wrote its mirror status into the planner-only `Goal status` line (`[ongoing]`, then `[done]`) and left the phase mirror lines at `[todo]`; restored `Goal status` and set the three mirrors to `[done]` to match the phase files (all `Status: done`)
+- 2026-11-30: executor completed phase-0001; patch applied, diff against scratch commit 3c41727c is empty, cache mount id and glibc 2.35 floor verified
+- delegated phase-0002 to opencode (Nemotron) in herdr, with prepared commit message files
+- 2026-11-30: executor completed phase-0002; engine workflow pin bumped to c9d353d in ci.yml and release.yml; actionlint exits 0; diff against scratch commit 235e9e26 is empty
+- closed phase-0002 (executor); validator clean after each phase
 - planner ran Gate D: passed
 - 2026-11-30: accepted under the user's up-front approval; squash-merged into main as one commit, goal branch deleted, nothing pushed
