@@ -1,6 +1,6 @@
 //! Full [`SshSupervisor`] + [`Server`] integration with a mock `ssh` executable: readiness,
-//! end-to-end forwarding, failures while the tunnel is down, automatic reconnect, and clean
-//! shutdown of the child process.
+//! end-to-end forwarding, requests held and failed while the tunnel is down, automatic
+//! reconnect, and clean shutdown of the child process.
 //!
 //! The down window is controlled, not timed: [`MockSocks`] is switched off *before* the child
 //! is killed, so readiness cannot return until the test switches it back on.
@@ -16,7 +16,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use rusty_conduit_ssh::config::Config;
-use rusty_conduit_ssh::net::{Socks5UpstreamDialer, TunnelState, UpstreamDialer};
+use rusty_conduit_ssh::net::{DialFuture, Socks5UpstreamDialer, TunnelState, UpstreamDialer};
 use rusty_conduit_ssh::ssh::{SshError, SshHandle, SshSupervisor, SshTunnelConfig};
 
 use common::*;
@@ -24,6 +24,21 @@ use common::*;
 const ORIGIN_HOST: &str = "origin.test";
 const SSH_TARGET: &str = "user@tunnel.test";
 const CONNECT: u8 = 1;
+/// Replaces the engine's 10 s connect timeout where a test waits out a down tunnel.
+const SHORT_CONNECT: Duration = Duration::from_millis(500);
+
+/// Caps every dial's connect timeout, so a request held for a down tunnel fails quickly.
+struct CappedTimeout(Socks5UpstreamDialer);
+
+impl UpstreamDialer for CappedTimeout {
+    fn connect(&self, host: &str, port: u16, timeout: Duration) -> DialFuture<'_> {
+        self.0.connect(host, port, timeout.min(SHORT_CONNECT))
+    }
+
+    fn redacted_upstream(&self) -> String {
+        self.0.redacted_upstream()
+    }
+}
 
 fn tunnel_config(mock: &MockSsh, socks: &MockSocks, no_reconnect: bool) -> SshTunnelConfig {
     let cfg = Config {
@@ -71,6 +86,10 @@ impl Tunnel {
 
     fn dialer(&self) -> Arc<dyn UpstreamDialer> {
         Arc::new(Socks5UpstreamDialer::new(self.state.clone()))
+    }
+
+    fn capped_dialer(&self) -> Arc<dyn UpstreamDialer> {
+        Arc::new(CappedTimeout(Socks5UpstreamDialer::new(self.state.clone())))
     }
 
     async fn wait_not_ready(&mut self) {
@@ -190,7 +209,12 @@ async fn tunnel_drop_fails_requests_then_reconnect_restores_traffic() {
     let (origin_port, echo_port) = (origin.addr.port(), echo.addr.port());
     let mut tunnel = Tunnel::start(true, false).await;
     tunnel.handle.wait_ready(WAIT).await.unwrap();
-    let proxy = Proxy::start("ssh-reconnect", ProxyOptions::separate(), tunnel.dialer()).await;
+    let proxy = Proxy::start(
+        "ssh-reconnect",
+        ProxyOptions::separate(),
+        tunnel.capped_dialer(),
+    )
+    .await;
     assert_traffic_flows(&proxy, origin_port, echo_port).await;
     let dials_before = tunnel.socks.dials().len();
 
@@ -219,6 +243,38 @@ async fn tunnel_drop_fails_requests_then_reconnect_restores_traffic() {
     let last = tunnel.mock.lines("pids").last().unwrap().clone();
     tunnel.handle.shutdown().await;
     assert!(!is_alive(&last));
+}
+
+#[tokio::test]
+async fn request_during_reconnect_is_held_until_the_tunnel_returns() {
+    let origin = spawn_http_origin().await;
+    let echo = spawn_echo().await;
+    let mut tunnel = Tunnel::start(true, false).await;
+    tunnel.handle.wait_ready(WAIT).await.unwrap();
+    let proxy = Proxy::start("ssh-hold", ProxyOptions::separate(), tunnel.dialer()).await;
+
+    tunnel.socks.set_up(false);
+    let first = tunnel.mock.wait_for_pids(1).await[0].clone();
+    kill_hard(&first);
+    tunnel.wait_not_ready().await;
+
+    let authority = format!("{ORIGIN_HOST}:{}", origin.addr.port());
+    let http = proxy.http;
+    let held = tokio::spawn(async move { http_get(http, &authority, "/held").await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!held.is_finished(), "the request must wait for the tunnel");
+
+    tunnel.socks.set_up(true);
+    let resp = tokio::time::timeout(WAIT, held)
+        .await
+        .expect("held request never finished")
+        .unwrap();
+    assert_eq!(resp.status(), 200, "{resp:?}");
+    assert!(resp.body.ends_with("GET /held 0"), "{resp:?}");
+    assert_traffic_flows(&proxy, origin.addr.port(), echo.addr.port()).await;
+
+    proxy.stop().await;
+    tunnel.handle.shutdown().await;
 }
 
 #[tokio::test]
@@ -310,7 +366,13 @@ async fn no_reconnect_signals_the_app_and_stays_down() {
         .await
         .expect("app token was not cancelled");
     tunnel.wait_not_ready().await;
-    assert_tunnel_errors(&proxy, origin.addr.port(), echo.addr.port()).await;
+    // The proxy dials with the engine's full 10 s timeout: a stopped tunnel must not hold.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        assert_tunnel_errors(&proxy, origin.addr.port(), echo.addr.port()),
+    )
+    .await
+    .expect("requests to a stopped tunnel must fail at once");
     assert_eq!(tunnel.mock.lines("pids").len(), 1, "ssh must not restart");
 
     proxy.stop().await;

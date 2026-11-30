@@ -1,75 +1,51 @@
-# phase-0003 — Run and fix on Windows
+# phase-0003 — Call the engine's shared CI and release workflows and document them
 
 - Status: done
 - Owner: executor
 - Depends on: phase-0002
-- Goal: Prove on a real Windows host that the full test suite passes and that killing `rusty-conduit-ssh` kills its `ssh` child.
-- Done when: every command in `## Verify` exits 0 on Windows, and `## Evidence` holds their output tails.
-- Pattern to follow: none
+- Goal: Replace `.github/workflows/ci.yml` and `.github/workflows/release.yml` with thin callers of `cli-ci.yml` and `cli-release.yml` in `rusty-conduit-engine` at commit `171df61482fae07c44cd83da7b77e85bc69aaa8b`, and add the shared-workflow note to `DOX.md`, exactly as the planner pre-verified them.
+- Done when: `git diff --exit-code 0653e91a28d4aa4f26d3f995e146141002dd5b0b -- .github DOX.md src tests docs` exits 0.
+- Pattern to follow: none (the patch is the whole change)
 
 ## Context
-- Phases 1 and 2 were written and compile-checked on macOS. This is the first time the Windows code runs. Your job is to run it and record results, not to redesign it.
-- The Windows code is `kill_children_on_exit` in `src/parent_death.rs` (called at the top of `main_entry` in `src/lib.rs`). The Windows test is the `#[cfg(windows)]` part of `tests/parent_death.rs`.
-- Use PowerShell or Git Bash, never WSL (WSL is Linux and does not run the Windows code). Run every command from the repository root.
-- Do not push. When you stop, the user carries your commits back to the macOS planner.
+- Roadmap follow-up F-12: the three CLIs had byte-identical CI and release workflows (differing only in the binary name), now hosted once in the engine. The release caller passes `binary: rusty-conduit-ssh` and grants `contents: write` and `packages: write`.
+- The planner wrote and linted both files in a scratch worktree and saved them together with the `DOX.md` note as `/tmp/f12-patches/ssh-f12.patch`. Apply the whole patch (the two workflows and the `DOX.md` paragraph starting `CI and release are shared:`); do not write workflow YAML by hand.
+- The engine commit is not pushed yet, so GitHub cannot run these callers until the user pushes the engine. That is expected and not your concern.
+- `0653e91a28d4aa4f26d3f995e146141002dd5b0b` is the planner's scratch commit; it is in this repository's object database (the scratch worktree shares it), so `git diff <that sha>` works here.
+- Project root: `/Users/j.baking/Workspace/rusty-conduit-series/rusty-conduit-ssh`. Your shell may start in the parent folder `rusty-conduit-series`, which has its own completed ledger that you must ignore. Start EVERY shell command with `cd /Users/j.baking/Workspace/rusty-conduit-series/rusty-conduit-ssh && `.
+- Never amend a commit. Append new lines at the END of each `## Log`.
 
 ## Scope
-- In: `src/parent_death.rs` and `tests/parent_death.rs`, only for a fix-up that repairs a failing `## Verify` command
-- Out: everything else, including `src/ssh.rs`, `src/lib.rs`, `Cargo.toml`, `Cargo.lock`, `.github/`, docs, and every other phase file
+- In: `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `DOX.md`
+- Out: `src/`, `tests/`, `docs/`, `Dockerfile`, `Cargo.toml`, `Cargo.lock`, and every other file
 
 ## Sub-tasks
-1. [done] Check the toolchain: `rustc --version` and `cargo --version` print versions, and `git log -1 --format=%s` shows the phase-0003 delegation commit — done when: all three print and the subject contains `phase-0003`.
-2. [done] Run `cargo clippy --all-targets --locked -- -D warnings` — done when: it exits 0.
-3. [done] Run `cargo test --locked` — done when: it exits 0.
-4. [done] Run `cargo test --locked --test parent_death` five times in a row — done when: all five exit 0.
-5. [done] Manual check in PowerShell, after sub-task 3 built `target\debug\rusty-conduit-ssh.exe`: run the block below and paste its whole output into `## Evidence` — done when: the first listing shows a `cmd.exe` child and the final listing prints nothing.
-   ```powershell
-   $d = New-Item -ItemType Directory -Force "$env:TEMP\rcs-manual"
-   @'
-   @echo off
-   if "%~1"=="-G" exit /b 0
-   :loop
-   ping -n 2 127.0.0.1 >nul
-   goto loop
-   '@ | Set-Content -Encoding ascii "$d\ssh.cmd"
-   $p = Start-Process -PassThru -WindowStyle Hidden target\debug\rusty-conduit-ssh.exe -ArgumentList "--ssh-bin","$d\ssh.cmd","--http-port","18080","--socks-port","0","user@tunnel.test"
-   Start-Sleep 3
-   Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" | Select-Object ProcessId,Name
-   Stop-Process -Id $p.Id -Force
-   Start-Sleep 5
-   Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object CommandLine -like "*rcs-manual*" | Select-Object ProcessId,CommandLine
-   ```
+1. [done] Run `git apply /tmp/f12-patches/ssh-f12.patch` — done when: it exits 0 and `git status --porcelain` lists exactly ` M .github/workflows/ci.yml`, ` M .github/workflows/release.yml`, and ` M DOX.md` (plus `.goal-ledger/` files).
+2. [done] Run `git diff --exit-code 0653e91a28d4aa4f26d3f995e146141002dd5b0b -- .github DOX.md src tests docs` — done when: it exits 0 with no output.
+3. [done] Run `grep -c "rusty-conduit-engine/.github/workflows/cli-.*.yml@171df61482fae07c44cd83da7b77e85bc69aaa8b" .github/workflows/ci.yml .github/workflows/release.yml` — done when: it prints `.github/workflows/ci.yml:1` and `.github/workflows/release.yml:1`.
+4. [done] Run the actionlint command from `## Verify` — done when: it exits 0 with no output.
 
 ## Verify
 ```sh
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-cargo test --locked --test parent_death
+docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 .github/workflows/*.yml
+git diff --exit-code 0653e91a28d4aa4f26d3f995e146141002dd5b0b -- .github DOX.md src tests docs
+grep -c "CI and release are shared:" DOX.md | grep -qx 1
 ```
 
 ## Escalate when
-- A failure is outside `src/parent_death.rs` and `tests/parent_death.rs` → stop, set Status: needs-human — reason: the failing command and its last 40 lines of output.
-- The parent-death test fails and the cause is not a plain bug in the test itself (for example, the child survives) → stop, set Status: needs-human — reason: the output and what you observed in Task Manager.
-- Rust refuses to run the `.cmd` mock (batch-file argument escaping error) → stop, set Status: needs-human — reason: the exact error.
+- `git apply` fails or reports a conflict → stop, set Status: needs-human — reason: the exact `git apply` output. Do not edit the files by hand.
+- actionlint reports anything → stop, set Status: needs-human — reason: the full actionlint output. Do not edit the YAML.
+- The diff against the scratch commit is not empty → stop, set Status: needs-human — reason: the diff output.
 
 ## Log
-- began phase (executor, Windows host, PowerShell + Git Bash, no WSL)
-- goal-ledger-execute skill was not installed on the Windows host; the user approved recording results by hand from this phase file
-- sub-task 1: Rust was missing at first; the user installed it (rustup, MSVC host toolchain)
-- sub-tasks 2–5: every check passed on the first run; no fix-up needed, so `src/parent_death.rs` and `tests/parent_death.rs` are unchanged
-- phase done
+- (append-only, one line per event)
+- 2026-11-30: began phase-0003 (Status: ongoing); applying /tmp/f12-patches/ssh-f12.patch to .github/workflows/ci.yml, .github/workflows/release.yml, and DOX.md
+- 2026-11-30: completed phase-0003 (Status: done); all 4 sub-tasks done; diff vs scratch commit 0653e91a is empty; actionlint passes; DOX.md shared-workflow note present; handing off to planner for review
 
 ## Evidence
-- `rustc --version` → `rustc 1.100.1 (20ddd0171 2026-11-25)`; `cargo --version` → `cargo 1.100.1 (3acc79c0c 2026-11-05)`; `git log -1 --format=%s` → `goal-ledger(delegate): phase-0003 — Run and fix on Windows`
-- `cargo clippy --all-targets --locked -- -D warnings` → exit 0; tail: `Checking rusty-conduit-ssh v2.4.0 (...)` / `Finished \`dev\` profile [unoptimized + debuginfo] target(s) in 1m 29s`
-- `cargo test --locked` → exit 0; 146 passed, 0 failed (lib 109; cli_contract 3; http_proxy 7; mitm_proxy 7; mux_port 4; parent_death 1 in 6.23s; socks_proxy 7; validate_cmd 8; the Unix-only suites ran 0 tests)
-- `cargo test --locked --test parent_death` ×5 → all exit 0, each `test result: ok. 1 passed; 0 failed` (6.23–6.25s)
-- Manual PowerShell block (run as written) → whole output:
-  ```
-  ProcessId Name
-  --------- ----
-      16072 conhost.exe
-      14060 cmd.exe
-  ```
-  The first listing shows the `cmd.exe` mock `ssh` as a child of `rusty-conduit-ssh.exe`; after `Stop-Process -Force` and 5 s, the final listing printed nothing (no `rcs-manual` `cmd.exe` left)
-- Also passed on Windows: `cargo fmt --check` → exit 0; `python3 scripts/check-pure-rust-crypto.py` → `PURE_RUST_CRYPTO_OK`
+- (append-only: command → observed result)
+- `git apply /tmp/f12-patches/ssh-f12.patch` → exit 0; `git status --porcelain` lists ` M .github/workflows/ci.yml`, ` M .github/workflows/release.yml`, and ` M DOX.md`
+- `git diff --exit-code 0653e91a28d4aa4f26d3f995e146141002dd5b0b -- .github DOX.md src tests docs` → exit 0, no output
+- `grep -c "rusty-conduit-engine/.github/workflows/cli-.*.yml@171df61482fae07c44cd83da7b77e85bc69aaa8b" .github/workflows/ci.yml .github/workflows/release.yml` → prints `.github/workflows/ci.yml:1` and `.github/workflows/release.yml:1`
+- `docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 .github/workflows/*.yml` → exit 0, no output
+- `grep -c "CI and release are shared:" DOX.md | grep -qx 1` → exit 0

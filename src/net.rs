@@ -5,7 +5,9 @@
 //! re-exported here. This module adds what is specific to rusty-conduit-ssh: the live
 //! [`TunnelState`] published by the SSH supervisor and [`Socks5UpstreamDialer`], which speaks
 //! RFC 1928 to the local `ssh -D` listener and sends hostnames as `ATYP=0x03`, so DNS is
-//! resolved on the SSH target and never locally. The forward proxy registers it as an
+//! resolved on the SSH target and never locally. While the supervisor is reconnecting, a dial
+//! waits for the tunnel within its connect timeout; once the supervisor has stopped, it fails
+//! at once. The forward proxy registers it as an
 //! API-only `external` engine profile; the reverse proxy (`ssh -R`) egresses through the
 //! engine's [`DirectDialer`].
 
@@ -15,6 +17,7 @@ use std::time::Duration;
 
 use tokio::net::TcpStream;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 pub use rusty_conduit_engine::net::*;
 use rusty_conduit_engine::upstream::socks5;
@@ -34,6 +37,10 @@ pub enum TunnelState {
 }
 
 /// Dials targets through the SOCKS5 listener published by the SSH supervisor.
+///
+/// A dial made while the tunnel is down waits for it to become ready again, and the wait
+/// counts against the dial's connect timeout. It fails at once when the supervisor has
+/// stopped (`--no-reconnect` after a drop, or shutdown), because the tunnel cannot return.
 #[derive(Debug, Clone)]
 pub struct Socks5UpstreamDialer {
     state: watch::Receiver<TunnelState>,
@@ -44,26 +51,42 @@ impl Socks5UpstreamDialer {
     pub fn new(state: watch::Receiver<TunnelState>) -> Self {
         Self { state }
     }
+
+    /// The SOCKS address once the tunnel is ready, waiting until `deadline` at most.
+    async fn ready_addr(&self, deadline: Instant) -> io::Result<SocketAddr> {
+        let mut state = self.state.clone();
+        let ready = match tokio::time::timeout_at(
+            deadline,
+            state.wait_for(|s| matches!(s, TunnelState::Ready(_))),
+        )
+        .await
+        {
+            Ok(Ok(current)) => match *current {
+                TunnelState::Ready(addr) => Some(addr),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(addr) = ready {
+            return Ok(addr);
+        }
+        let message = match &*state.borrow() {
+            TunnelState::Ready(addr) => return Ok(*addr),
+            TunnelState::Connecting => "SSH tunnel is still connecting".to_string(),
+            TunnelState::Disconnected(reason) => format!("SSH tunnel is disconnected: {reason}"),
+        };
+        Err(not_connected(message))
+    }
 }
 
 impl UpstreamDialer for Socks5UpstreamDialer {
     fn connect(&self, host: &str, port: u16, timeout: Duration) -> DialFuture<'_> {
         let host = host.to_owned();
         Box::pin(async move {
-            let current = self.state.borrow().clone();
-            let proxy = match current {
-                TunnelState::Ready(addr) => addr,
-                TunnelState::Connecting => {
-                    return Err(not_connected("SSH tunnel is still connecting".into()));
-                }
-                TunnelState::Disconnected(reason) => {
-                    return Err(not_connected(format!(
-                        "SSH tunnel is disconnected: {reason}"
-                    )));
-                }
-            };
+            let deadline = Instant::now() + timeout;
             let request = socks5::encode_connect_request(&host, port)?;
-            let stream = tokio::time::timeout(timeout, async {
+            let proxy = self.ready_addr(deadline).await?;
+            let stream = tokio::time::timeout_at(deadline, async {
                 let mut stream = TcpStream::connect(proxy).await?;
                 stream.set_nodelay(true)?;
                 socks5::handshake(&mut stream, None, &request).await?;
@@ -273,17 +296,82 @@ mod tests {
         drop(listener);
     }
 
-    #[tokio::test]
-    async fn errors_when_tunnel_is_not_ready() {
-        for state in [
+    fn down_states() -> [TunnelState; 2] {
+        [
             TunnelState::Connecting,
             TunnelState::Disconnected("ssh exited".into()),
-        ] {
-            let (_tx, rx) = watch::channel(state);
+        ]
+    }
+
+    #[tokio::test]
+    async fn fails_at_once_when_the_supervisor_has_stopped() {
+        for state in down_states() {
+            let (tx, rx) = watch::channel(state);
+            drop(tx);
             let d = Socks5UpstreamDialer::new(rx);
+            let started = Instant::now();
             let err = d.connect("example.test", 80, T).await.unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::NotConnected);
+            assert!(started.elapsed() < Duration::from_secs(1), "{err}");
         }
+    }
+
+    #[tokio::test]
+    async fn waits_for_a_reconnecting_tunnel() {
+        for state in down_states() {
+            let (addr, server) = mock_socks(ok_reply()).await;
+            let (tx, rx) = watch::channel(state);
+            let d = Socks5UpstreamDialer::new(rx);
+            let ready = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                tx.send_replace(TunnelState::Connecting);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                tx.send_replace(TunnelState::Ready(addr));
+                tx
+            });
+            assert_payload(d.connect("example.test", 80, T).await.unwrap()).await;
+            server.await.unwrap();
+            drop(ready.await.unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn fails_when_the_tunnel_stays_down_past_the_timeout() {
+        for (state, message) in down_states().into_iter().zip(["connecting", "ssh exited"]) {
+            let (_tx, rx) = watch::channel(state);
+            let d = Socks5UpstreamDialer::new(rx);
+            let timeout = Duration::from_millis(150);
+            let started = Instant::now();
+            let err = d.connect("example.test", 80, timeout).await.unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::NotConnected);
+            assert!(err.to_string().contains(message), "{err}");
+            assert!(started.elapsed() >= timeout);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_wait_counts_against_the_connect_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = watch::channel(TunnelState::Connecting);
+        let d = Socks5UpstreamDialer::new(rx);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            tx.send_replace(TunnelState::Ready(addr));
+            tokio::time::sleep(T).await;
+        });
+        let started = Instant::now();
+        let err = d
+            .connect("example.test", 80, Duration::from_millis(600))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(1000),
+            "the silent proxy got a fresh timeout after the wait: {elapsed:?}"
+        );
+        drop(listener);
     }
 
     #[test]

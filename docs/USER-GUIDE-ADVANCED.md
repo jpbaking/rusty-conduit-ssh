@@ -288,7 +288,8 @@ To keep that state alive, OS-level TCP keepalive is enabled on each hop that rus
 | :--- | :--- |
 | First connection at startup | Retries until `--ssh-startup-timeout`, then exits with code `1`. Listeners are not open yet |
 | Tunnel drops while running | Established connections end. Listeners stay open |
-| New request while the tunnel is down | Fails immediately: HTTP clients get `502 Bad Gateway`, SOCKS clients get a failure reply |
+| New request while the tunnel is reconnecting | Waits for the tunnel, up to the 10-second connect timeout, and then goes through. If the tunnel is still down when the timeout runs out, HTTP clients get `502 Bad Gateway` and SOCKS clients get a failure reply |
+| New request after the tunnel has stopped (`--no-reconnect`, or during shutdown) | Fails immediately with the same `502` or SOCKS failure reply |
 | Upstream connect times out | HTTP clients get `504 Gateway Timeout` |
 | Tunnel returns | New connections work with no client changes |
 
